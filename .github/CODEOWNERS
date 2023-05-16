@@ -1,0 +1,16 @@
+# Vionix default code owners
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+* @Viasat/vionix-maintainers
+
+# GitHub Actions
+/actions/ @Viasat/vionix-maintainers
+
+# Reusable Workflows
+/.github/workflows/ @Viasat/vionix-maintainers
+
+# Products
+/products/ @Viasat/vionix-maintainers
+
+# Skills convention
+/skills/ @Viasat/vionix-maintainers

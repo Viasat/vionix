@@ -1,0 +1,13 @@
+Vionix
+Copyright 2023–2026 Viasat, Inc.
+
+This product includes software developed at Viasat, Inc.
+(https://www.viasat.com) and contributed by the Vionix open-source community.
+
+Originally developed as an internal GitHub Actions and workflows platform
+by the DevSecOps Engineering team at Viasat. The Vionix name, logo, and
+associated trademarks are property of Viasat, Inc. and are used here in
+accordance with the Viasat open-source contribution policy.
+
+Third-party components used by Vionix are listed in the DEPENDENCIES file
+(when present) and retain their original licenses.

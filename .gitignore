@@ -1,0 +1,7 @@
+# Migration tooling — not part of the published project
+.migrate/
+
+# Editor artifacts
+*.swp
+*~
+.DS_Store
