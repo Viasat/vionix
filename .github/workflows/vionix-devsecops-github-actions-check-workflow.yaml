@@ -1,0 +1,27 @@
+####
+#### Author: Marcello DeSales (@mdesales)
+####
+# This is a composable github Actions Workflow that reuses the Vionix workflow for
+# the execution of Gtihub Action Workflows linter.
+name: vionix-github-actions-check
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - feature/**
+      - bugfix/**
+      - master
+      - main
+
+    # https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#example-including-paths
+    paths:
+      - '.github/**'
+
+jobs:
+  ghaction-devsecops:
+    name: 🐙 action
+    secrets: inherit
+    uses: Viasat/vionix/.github/workflows/github-actions-devsecops-test-workflow.yaml@main
+    with:
+      dont-fail-on-errors: true

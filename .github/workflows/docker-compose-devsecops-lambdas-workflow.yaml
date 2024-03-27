@@ -20,35 +20,119 @@ on:
   # https://github.com/orgs/community/discussions/25595#discussioncomment-3248417
   workflow_call:
     inputs:
-      docker_compose_file:
+      vionix-devsecops-dind-runner-label:
+        description: "Docker-in-docker (dind) runner to use base label"
+        required: false
+        type: string
+        # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
+        default: devsecops
+
+      docker-compose-file:
         description: "Docker Compose File to use"
         required: false
         type: string
         default: docker-compose.yaml
 
-      docker_compose_context:
-        description: "Directory containing the given docker_compose_file"
+      docker-compose-context:
+        description: "Directory containing the given docker-compose-file"
         required: false
         type: string
         default: "."
 
-      docker_compose_service:
+      docker-compose-service:
         description: "Docker Compose service to build"
         required: true
         type: string
 
-      vionix_devsecops_prisma_domain:
+      docker-compose-lint:
+        description: "Whether to run the lint service of the given docker compose file"
+        required: false
+        type: boolean
+
+      docker-compose-lint-file:
+        description: "Docker Compose File to use for lint"
+        required: false
+        type: string
+        default: docker-compose-check-code.yaml
+
+      docker-compose-lint-context:
+        description: "Directory containing the given docker-compose-lint-file"
+        required: false
+        type: string
+        default: "."
+
+      docker-compose-lint-service:
+        description: "Docker Compose service to build for lint"
+        required: false
+        type: string
+        default: lint
+
+      docker-compose-test:
+        description: "Whether to run the test service of the given docker compose file"
+        required: false
+        type: boolean
+
+      docker-compose-test-file:
+        description: "Docker Compose File to use for tests"
+        required: false
+        type: string
+        default: docker-compose-check-code.yaml
+
+      docker-compose-test-context:
+        description: "Directory containing the given docker-compose-test-file"
+        required: false
+        type: string
+        default: "."
+
+      docker-compose-test-service:
+        description: "Docker Compose service to build for tests"
+        required: false
+        type: string
+        default: test
+
+      docker-compose-test-report-file:
+        description: "A JUnit compatible XML file that stores the test report from your docker compose test service."
+        required: false
+        type: string
+        default: test-report.xml
+
+      docker-compose-test-report-coverage-file:
+        description: "The JUnit compatible XML file that stores the test coverage report from your docker compose test service."
+        required: false
+        type: string
+        default: test-coverage.xml
+
+      test-coverage-thresholds:
+        description: "Thresholds percentages of the 'FAIL PASS' levels for the code coverage."
+        required: false
+        type: string
+        default: "70 85"
+
+      test-coverage-report-fail-below-min:
+        description: "Whether or not the workflow should fail if the coverage is less than the min threshold."
+        required: false
+        type: boolean
+        default: false
+
+      vionix-devsecops-prisma-domain:
         description: "SecEng Prisma Cloud hostname to send the scans of the docker image to"
         required: false
         type: string
         default: <twistlock-host>
 
-      vionix_devsecops_prisma_project:
+      vionix-devsecops-prisma-project:
         description: "Prisma Project to scan the docker image"
         required: true
         type: string
 
-      gitops_deploy_workflow:
+      vionix-devsecops-prisma-twistcli-docker-image:
+        description: "Prisma's twistcli docker image to use"
+        required: false
+        type: string
+        # TODO: When the CLI docker image is updated, the version should update this using gitops
+        default: vionix.docker.<artifactory-host>/devsecops/client/runtime/twistcli:22.06.197
+
+      gitops-deploy-workflow:
         description: "The deployment of lambdas in KNative Direktiv"
         required: false
         type: string
@@ -84,18 +168,16 @@ on:
         description: "The token to clone and push changes to the GitOps Deploy repo"
         required: false
 
-
 # https://faun.pub/building-a-ci-cd-pipeline-with-github-actions-and-docker-part-1-a9d8709c31fb
 jobs:
-
   code:
     name: 🔧 code
-    runs-on: self-hosted
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
 
     # Maybe to get twistlock action to run we need permission to read
     # https://github.com/actions/checkout/issues/254#issuecomment-1166945991
     permissions:
-      contents: read  # <--- allows to read repo
+      contents: read # <--- allows to read repo
 
     # https://github.community/t/sharing-a-variable-between-jobs/16967/14
     outputs:
@@ -134,7 +216,7 @@ jobs:
           echo "  * https://github.com/actions/checkout/issues/335#issuecomment-763159788 " >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
       - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v3.0.2
+        uses: actions/checkout@v3.5.3
         with:
           fetch-depth: 0
 
@@ -148,6 +230,10 @@ jobs:
           # https://stackoverflow.com/questions/13570327/how-to-delete-a-substring-using-shell-script/46104342#46104342
           REMOVE="refs/heads/"
           BRANCH_TAG=${GITHUB_REF/$REMOVE/}
+
+          REMOVE="refs/tags/"
+          BRANCH_TAG=${GITHUB_REF/$REMOVE/}
+
           echo "BRANCH_TAG=${BRANCH_TAG}" >> $GITHUB_ENV
           # Remove the / from topic branches for versions, etc:
           BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG} | sed -e 's/\//-/g')
@@ -171,9 +257,7 @@ jobs:
           echo "COMMITTER_NAME=${COMMITTER_NAME}" >> $GITHUB_ENV
           COMMITTER_EMAIL=$(git --no-pager show -s --format="%ae")
           echo "COMMITTER_EMAIL=${COMMITTER_EMAIL}" >> $GITHUB_ENV
-
           env
-
 
       - name: Setting values
         id: set_base_values
@@ -182,22 +266,21 @@ jobs:
           #  and uses GitHub Actions magic (::set-output) to set an output
           #  variable https://www.cynkra.com/blog/2020-12-23-dynamic-gha/
           # https://github.community/t/sharing-a-variable-between-jobs/16967/14
-          echo "::set-output name=githubActionJobName::$BUILD_JOB_NAME"
-          echo "::set-output name=githubActionJobUrl::$BUILD_JOB_URL"
-          echo "::set-output name=githubActionRunId::$GITHUB_RUN_ID"
-          echo "::set-output name=dockerContextPath::${{ inputs.docker_compose_context }}"
-          echo "::set-output name=defaultDockerImageVersion::$DEFAULT_DOCKER_IMAGE_VERSION"
-          echo "::set-output name=defaultDockerImageBranchTag::$BRANCH_TAG"
-          echo "::set-output name=defaultDockerImageBranchTagForVersion::$BRANCH_TAG_FOR_VERSION"
-          echo "::set-output name=defaultDockerImageBranchShaTag::$BRANCH_SHA_TAG"
-          echo "::set-output name=gitShortSha::$GIT_SHORT_SHA"
-          echo "::set-output name=buildDateTime::$BUILD_DATE_TIME"
-          echo "::set-output name=jobStartTimestamp::$JOB_TIMESTAMP"
-          echo "::set-output name=committerName::$COMMITTER_NAME"
-          echo "::set-output name=committerEmail::$COMMITTER_EMAIL"
-          echo "::set-output name=githubOrg::$GITHUB_REPOSITORY_OWNER"
-          echo "::set-output name=gitopsDeployVersion::$NEXT_PUBLIC_APP_VERSION"
-
+          echo "githubActionJobName=$BUILD_JOB_NAME" >> $GITHUB_OUTPUT
+          echo "githubActionJobUrl=$BUILD_JOB_URL" >> $GITHUB_OUTPUT
+          echo "githubActionRunId=$GITHUB_RUN_ID" >> $GITHUB_OUTPUT
+          echo "dockerContextPath=${{ inputs.docker-compose-context }}" >> $GITHUB_OUTPUT
+          echo "defaultDockerImageVersion=$DEFAULT_DOCKER_IMAGE_VERSION" >> $GITHUB_OUTPUT
+          echo "defaultDockerImageBranchTag=$BRANCH_TAG" >> $GITHUB_OUTPUT
+          echo "defaultDockerImageBranchTagForVersion=$BRANCH_TAG_FOR_VERSION" >> $GITHUB_OUTPUT
+          echo "defaultDockerImageBranchShaTag=$BRANCH_SHA_TAG" >> $GITHUB_OUTPUT
+          echo "gitShortSha=$GIT_SHORT_SHA" >> $GITHUB_OUTPUT
+          echo "buildDateTime=$BUILD_DATE_TIME" >> $GITHUB_OUTPUT
+          echo "jobStartTimestamp=$JOB_TIMESTAMP" >> $GITHUB_OUTPUT
+          echo "committerName=$COMMITTER_NAME" >> $GITHUB_OUTPUT
+          echo "committerEmail=$COMMITTER_EMAIL" >> $GITHUB_OUTPUT
+          echo "githubOrg=$GITHUB_REPOSITORY_OWNER" >> $GITHUB_OUTPUT
+          echo "gitopsDeployVersion=$NEXT_PUBLIC_APP_VERSION" >> $GITHUB_OUTPUT
 
       # https://docs.github.com/en/actions/learn-github-actions/contexts#example-printing-context-information-to-the-log
       # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
@@ -220,48 +303,47 @@ jobs:
           echo "* :canoe: Env: ${GITOPS_TARGET_ENV}" >> $GITHUB_STEP_SUMMARY
           echo "* :bookmark: App Version: ${NEXT_PUBLIC_APP_VERSION}" >> $GITHUB_STEP_SUMMARY
 
-
       # https://stackoverflow.com/questions/59175332/using-output-from-a-previous-job-in-a-new-one-in-a-github-action/70900405#70900405
-      - name: Slack Notification of Starting Container DevSecOps of https://<git-host>/${{ github.repository }}@${{github.sha}}#${{steps.set_base_values.outputs.githubActionRunId}}
-        #if: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID != '' && secrets.SLACK_CHANNEL_AUTOMATION_TOKEN != '' }}
-        id: slack # IMPORTANT: Reference this step ID value in future Slack steps.
-        uses: wearerequired/slack-messaging-action@v2.0.0
-        if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' || github.ref_type == 'tag' }}
-        with:
-          bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
-          channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
-          payload: >-
-            {
-                "text": "🐳 Container Pipeline started to build, check, and publish a container image at \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",
-                "attachments": [
-                    {
-                        "color": "#B6B6B6",
-                        "fields": [
-                            {
-                              "title": "#️⃣ Revision",
-                              "value": "<https://<git-host>/${{ github.repository }}/commit/${{steps.set_base_values.outputs.gitShortSha}}|${{steps.set_base_values.outputs.gitShortSha}}>",
-                              "short": true
-                            },
-                            {
-                              "title": "🌿 Branch",
-                              "value": "<https://<git-host>/${{ github.repository }}/tree/${{steps.set_base_values.outputs.defaultDockerImageBranchTag}}|${{steps.set_base_values.outputs.defaultDockerImageBranchTag}}>",
-                              "short": true
-                            },
-                            {
-                              "title": "👤 Author",
-                              "value": "<${{ github.event.sender.html_url }}|${{steps.set_base_values.outputs.committerName}}, ${{steps.set_base_values.outputs.committerEmail}}>",
-                              "short": true
-                            },
-                            {
-                              "title": "🔧 code Job",
-                              "value": "<https://<git-host>/${{ github.repository }}/actions/runs/${{github.run_id}}|${{github.run_id}}>",
-                              "short": true
-                            }
-                        ],
-                        "footer": "<${{steps.set_base_values.outputs.githubActionJobUrl}}>"
-                    }
-                ]
-            }
+      # - name: Slack Notification of Starting Container DevSecOps of https://<git-host>/${{ github.repository }}@${{github.sha}}#${{steps.set_base_values.outputs.githubActionRunId}}
+      #   #if: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID != '' && secrets.SLACK_CHANNEL_AUTOMATION_TOKEN != '' }}
+      #   id: slack # IMPORTANT: Reference this step ID value in future Slack steps.
+      #   uses: wearerequired/slack-messaging-action@v2.0.2
+      #   if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' || github.ref_type == 'tag' }}
+      #   with:
+      #     bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
+      #     channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
+      #     payload: >-
+      #       {
+      #           "text": "🐳 Container Pipeline started to build, check, and publish a container image at \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",
+      #           "attachments": [
+      #               {
+      #                   "color": "#B6B6B6",
+      #                   "fields": [
+      #                       {
+      #                         "title": "#️⃣ Revision",
+      #                         "value": "<https://<git-host>/${{ github.repository }}/commit/${{steps.set_base_values.outputs.gitShortSha}}|${{steps.set_base_values.outputs.gitShortSha}}>",
+      #                         "short": true
+      #                       },
+      #                       {
+      #                         "title": "🌿 Branch",
+      #                         "value": "<https://<git-host>/${{ github.repository }}/tree/${{steps.set_base_values.outputs.defaultDockerImageBranchTag}}|${{steps.set_base_values.outputs.defaultDockerImageBranchTag}}>",
+      #                         "short": true
+      #                       },
+      #                       {
+      #                         "title": "👤 Author",
+      #                         "value": "<${{ github.event.sender.html_url }}|${{steps.set_base_values.outputs.committerName}}, ${{steps.set_base_values.outputs.committerEmail}}>",
+      #                         "short": true
+      #                       },
+      #                       {
+      #                         "title": "🔧 code Job",
+      #                         "value": "<https://<git-host>/${{ github.repository }}/actions/runs/${{github.run_id}}|${{github.run_id}}>",
+      #                         "short": true
+      #                       }
+      #                   ],
+      #                   "footer": "<${{steps.set_base_values.outputs.githubActionJobUrl}}>"
+      #               }
+      #           ]
+      #       }
 
       - name: Annotate Job with notification status
         run: |
@@ -274,7 +356,7 @@ jobs:
   check:
     name: 🛡️ check-code
     needs: [code]
-    runs-on: self-hosted
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
 
     # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
     # Only run the builds when building either DEV or STG
@@ -283,17 +365,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        checkType: [Dockerfile,Readme]
+        checkType: [Dockerfile, Readme]
 
     # https://stackoverflow.com/questions/58139175/running-actions-in-another-directory/63122434#63122434
     defaults:
       run:
-        working-directory: ${{ inputs.docker_compose_context }}
+        working-directory: ${{ inputs.docker-compose-context }}
 
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v2
+        uses: actions/checkout@v3.5.3
         with:
           fetch-depth: 1
 
@@ -314,12 +396,18 @@ jobs:
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
           echo "## :heavy_check_mark: Dockerfile Benchmark " >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-#          echo "```json" >> $GITHUB_STEP_SUMMARY
-#          for JSON_LINE in "toJSON(steps.check-dockerfile-benchmark.outputs.violation_report) }}"; do
-#            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
-#          done
-#          echo "```" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
+      #          echo "```json" >> $GITHUB_STEP_SUMMARY
+      #          for JSON_LINE in "toJSON(steps.check-dockerfile-benchmark.outputs.violation_report) }}"; do
+      #            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
+      #          done
+      #          echo "```" >> $GITHUB_STEP_SUMMARY
+      #          echo "" >> $GITHUB_STEP_SUMMARY
+      #          echo "```json" >> $GITHUB_STEP_SUMMARY
+      #          for JSON_LINE in "toJSON(steps.check-dockerfile-benchmark.outputs.violation_report) }}"; do
+      #            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
+      #          done
+      #          echo "```" >> $GITHUB_STEP_SUMMARY
+      #          echo "" >> $GITHUB_STEP_SUMMARY
 
       - name: Check Readme
         if: ${{ matrix.checkType == 'Readme' }}
@@ -328,17 +416,152 @@ jobs:
           echo "In order to associate the docker image to the repo, we need to associate the Dockerfile to the repo"
           ls -la
 
+  lint:
+    name: 🧹 lint
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+
+    needs: [code, check]
+
+    if: inputs.docker-compose-lint != '' && github.ref_type == 'branch'
+
+    defaults:
+      run:
+        working-directory: ${{ inputs.docker-compose-lint-context }}
+    steps:
+      - name: Checkout Current Repository
+        uses: actions/checkout@v3.5.3
+        with:
+          path: .
+
+      - name: lint
+        id: lint
+        run: |
+          docker --version
+          ls -la 
+          echo "CURRENT_DIR=${{ github.workspace }}" > .env
+          ls -la
+          cat .env
+
+          docker compose -f ${{ inputs.docker-compose-file }} -f ${{ inputs.docker-compose-lint-file }} build ${{ inputs.docker-compose-lint-service }}
+          docker compose -f ${{ inputs.docker-compose-file }} -f ${{ inputs.docker-compose-lint-file }} up --exit-code-from ${{ inputs.docker-compose-lint-service }} ${{ inputs.docker-compose-lint-service }} | tee lint-report.txt
+          TOTAL_LINT_FILES=$(cat lint-report.txt | grep total | awk '{ print $11 }' | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq  -s 'add')
+          echo "Total number of lint files: ${TOTAL_LINT_FILES}"
+          echo "numberOfLintFiles=$TOTAL_LINT_FILES" >> $GITHUB_OUTPUT
+
+      - name: Outputs for notification
+        run: |
+          echo "check-outputs=${{ toJson(steps.lint.outputs) }}"
+
+      - name: Annotate Job with notification status
+        run: |
+          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
+          echo "# 🧹 Linting output" >> $GITHUB_STEP_SUMMARY
+          echo '```console' >> $GITHUB_STEP_SUMMARY
+          cat lint-report.txt >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+  test:
+    name: ✅️ test-code
+    needs: [code, check]
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+
+    if: inputs.docker-compose-test != '' && github.ref_type == 'branch'
+
+    defaults:
+      run:
+        working-directory: ${{ inputs.docker-compose-test-context }}
+    steps:
+      - name: Checkout Current Repository
+        uses: actions/checkout@v3.5.3
+
+      - name: Execute tests in container
+        run: |
+          docker --version
+          ls -la 
+          echo "CURRENT_DIR=${{ github.workspace }}" > .env
+          ls -la
+          cat .env
+
+          echo "Building the test image."
+          docker compose -f ${{ inputs.docker-compose-file }} -f ${{ inputs.docker-compose-test-file }} build ${{ inputs.docker-compose-test-service }}
+          echo "Running the test image."
+          docker compose -f ${{ inputs.docker-compose-file }} -f ${{ inputs.docker-compose-test-file }} up --build --abort-on-container-exit ${{ inputs.docker-compose-test-service }}
+          ls -la
+          ls -la build
+
+      - name: Set results to outputs
+        id: test-values
+        run: |
+          COVERED_CLASSES=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "count(//class)" ${{ inputs.docker-compose-test-report-coverage-file }})
+          COVERAGE_RATE=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//coverage/@line-rate)" ${{ inputs.docker-compose-test-report-coverage-file }})
+          # https://linuxhint.com/round-two-decimal-places-bash/
+          # COVERAGE_PERCENT=$(printf '%.2f' $((COVERAGE_RATE * 100)))%
+          echo "numberOfCoveredClasses=$COVERED_CLASSES" >> $GITHUB_OUTPUT
+          echo "coverageRate=$COVERAGE_RATE" >> $GITHUB_OUTPUT
+          TEST_ERRORS=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@errors)" ${{ inputs.docker-compose-test-report-file }})
+          TEST_FAILURES=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@failures)" ${{ inputs.docker-compose-test-report-file }})
+          TESTS_SKIPPED=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@skipped)" ${{ inputs.docker-compose-test-report-file }})
+          TESTS_EXECUTED=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@tests)" ${{ inputs.docker-compose-test-report-file }})
+          TESTS_TIME=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@time)" ${{ inputs.docker-compose-test-report-file }})
+          echo "numberOfTestErrors=$TEST_ERRORS" >> $GITHUB_OUTPUT
+          echo "numberOfTestFailures=$TEST_FAILURES" >> $GITHUB_OUTPUT
+          echo "numberOfTestsSkipped=$TESTS_SKIPPED" >> $GITHUB_OUTPUT
+          echo "numberOfTestsExecuted=$TESTS_EXECUTED" >> $GITHUB_OUTPUT
+          echo "testsExecutionTime=$TESTS_TIME" >> $GITHUB_OUTPUT
+
+      - name: Outputs for notification
+        run: |
+          echo "test-outputs=${{ toJson(steps.test-values.outputs) }}"
+
+      # https://github.com/marketplace/actions/code-coverage-summary
+      - name: Code Coverage Summary Report
+        uses: Viasat/irongut-CodeCoverageSummary-action@v1.3.0
+        with:
+          filename: ${{ inputs.docker-compose-test-report-coverage-file }}
+          fail_below_min: ${{ inputs.test-coverage-report-fail-below-min }}
+          thresholds: ${{ inputs.test-coverage-thresholds }}
+          badge: true
+          format: markdown
+          hide_branch_rate: false
+          hide_complexity: false
+          indicators: true
+          output: both
+
+      - name: Add Coverage PR Comment
+        uses: marocchino/sticky-pull-request-comment@v2
+        if: github.event_name == 'pull_request'
+        with:
+          recreate: true
+          path: code-coverage-results.md
+
+      - name: Upload coverage report file
+        uses: Viasat/actions-upload-artifact@v2
+        with:
+          name: coverage-results.xml
+          path: ${{ inputs.docker-compose-test-report-coverage-file }}
+
+      - name: Upload tests report file
+        uses: Viasat/actions-upload-artifact@v2
+        with:
+          name: test-results.xml
+          path: ${{ inputs.docker-compose-test-report-file }}
+
+      - name: Annotate Job with notification status
+        run: |
+          echo "# ✅️ test-code" >> $GITHUB_STEP_SUMMARY
+          cat code-coverage-results.md >> $GITHUB_STEP_SUMMARY
+
   build:
     name: 📦 build
-    needs: [code, check]
-    runs-on: dind
-    container:
-      image: dockerhub.docker.<artifactory-host>/docker:20.10.17-dind
+    needs: [code, check, lint, test]
+    # https://docs.github.com/en/actions/learn-github-actions/contexts#needs-context
+    if: always() && needs.lint.result != 'failure' && needs.test-code.result != 'failure'
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
 
     # https://stackoverflow.com/questions/58139175/running-actions-in-another-directory/63122434#63122434
     defaults:
       run:
-        working-directory: ${{ inputs.docker_compose_context }}
+        working-directory: ${{ inputs.docker-compose-context }}
 
     # https://github.community/t/sharing-a-variable-between-jobs/16967/14
     outputs:
@@ -357,7 +580,6 @@ jobs:
       gitopsDeployTargetRegion: ${{steps.set_docker_image_settings.outputs.gitopsDeployTargetRegion}}
       gitopsDeployTargetType: ${{steps.set_docker_image_settings.outputs.gitopsDeployTargetType}}
       gitopsDeployService: ${{steps.set_docker_image_settings.outputs.gitopsDeployService}}
-      
       gitopsDeployDirektivHost: ${{steps.set_docker_image_settings.outputs.gitopsDeployDirektivHost}}
       gitopsDeployDirektivApi: ${{steps.set_docker_image_settings.outputs.gitopsDeployDirektivApi}}
       gitopsDeployDirektivLambdaName: ${{steps.set_docker_image_settings.outputs.gitopsDeployDirektivLambdaName}}
@@ -368,7 +590,7 @@ jobs:
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v2
+        uses: actions/checkout@v3.5.3
         with:
           fetch-depth: 1
 
@@ -392,10 +614,10 @@ jobs:
         run: |
           env
           # Find out the name of the docker image declared in the docker-compose image section of the default service
-          if [ -n "${{ inputs.docker_compose_file }}" ] && [ -f "${{ inputs.docker_compose_file }}" ]; then
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker_compose_file }} config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker_compose_service }} '.services[$service].image');
+          if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker-compose-file }} config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           else
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker_compose_service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           fi
           echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
           ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
@@ -412,9 +634,9 @@ jobs:
 
       # only setup deployment when the deployment object is provided
       - name: Setup default deployment properties for all releases
-        if: ${{ inputs.gitops_deploy_workflow != '' }}
+        if: ${{ inputs.gitops-deploy-workflow != '' }}
         run: |
-          GITOPS_WORKFLOW='${{ inputs.gitops_deploy_workflow }}'
+          GITOPS_WORKFLOW='${{ inputs.gitops-deploy-workflow }}'
           echo "deploy_workflow=${GITOPS_WORKFLOW}"
 
           GITOPS_TARGET_TYPE=lambda
@@ -439,9 +661,9 @@ jobs:
 
       # Execute for DEV
       - name: Setup deployment properties for DEV branch
-        if: ${{ inputs.gitops_deploy_workflow != '' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+        if: ${{ inputs.gitops-deploy-workflow != '' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
         run: |
-          GITOPS_WORKFLOW='${{ inputs.gitops_deploy_workflow }}'
+          GITOPS_WORKFLOW='${{ inputs.gitops-deploy-workflow }}'
           echo "deploy_workflow=${GITOPS_WORKFLOW}"
 
           GITOPS_TARGET_ENV=$(echo ${GITOPS_WORKFLOW} | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg branch ${GITHUB_REF_NAME} '.envs[$branch].env')
@@ -457,7 +679,7 @@ jobs:
           echo "Setting GITOPS_TARGET_API=${GITOPS_TARGET_API}"
 
       - name: Setup deployment properties for GITOPS_TARGET_LAMBDA_TYPE == service
-        if: ${{ inputs.gitops_deploy_workflow != '' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && env.GITOPS_TARGET_LAMBDA_TYPE == 'service' }}
+        if: ${{ inputs.gitops-deploy-workflow != '' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && env.GITOPS_TARGET_LAMBDA_TYPE == 'service' }}
         run: |
           echo "TARGET URLs are /00001 because the services are deleted and added again"
           GITOPS_TARGET_URL=https://${GITOPS_TARGET_HOST}/n/${GITOPS_TARGET_NAMESPACE}/services/${GITOPS_TARGET_LAMBDA_NAME}/00001
@@ -465,7 +687,7 @@ jobs:
           echo "Setting GITOPS_TARGET_URL=${GITOPS_TARGET_URL}"
 
       - name: Setup deployment properties for GITOPS_TARGET_LAMBDA_TYPE == function
-        if: ${{ inputs.gitops_deploy_workflow != '' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && env.GITOPS_TARGET_LAMBDA_TYPE == 'function' }}
+        if: ${{ inputs.gitops-deploy-workflow != '' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && env.GITOPS_TARGET_LAMBDA_TYPE == 'function' }}
         run: |
           FILE_PATH=$(echo ${GITOPS_TARGET_LAMBDA_NAME} | awk -F ".yaml" '{ print $1 }')
           GITOPS_TARGET_URL=https://${GITOPS_TARGET_HOST}/n/${GITOPS_TARGET_NAMESPACE}/explorer/${FILE_PATH}?tab=2
@@ -473,7 +695,7 @@ jobs:
           echo "Setting GITOPS_TARGET_URL=${GITOPS_TARGET_URL}"
 
       - name: Fetch direktiv's repo and branch for deployment based on env
-        if: ${{ inputs.gitops_deploy_workflow != '' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+        if: ${{ inputs.gitops-deploy-workflow != '' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
         run: |
           DIREKTIV_MIRROR_INFO_API="${GITOPS_TARGET_API}?op=mirror-info&limit=1"
           echo "Requesting mirror info At: ${DIREKTIV_MIRROR_INFO_API}"
@@ -493,31 +715,31 @@ jobs:
         # https://github.community/t/sharing-a-variable-between-jobs/16967/14
         run: |
           env
-          if [ -z "${{ inputs.docker_compose_service }}" ] || [ -z "${DEFAULT_DOCKER_IMAGE_REPO}" ] || [ -z "${DEFAULT_DOCKER_REGISTRY}" ]; then
-            echo "ERROR: Couldn't define either ${{ inputs.docker_compose_service }}='${{ inputs.docker_compose_service }}' or DEFAULT_DOCKER_IMAGE_REPO='${DEFAULT_DOCKER_IMAGE_REPO} or DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}'. Check the logs!"
+          if [ -z "${{ inputs.docker-compose-service }}" ] || [ -z "${DEFAULT_DOCKER_IMAGE_REPO}" ] || [ -z "${DEFAULT_DOCKER_REGISTRY}" ]; then
+            echo "ERROR: Couldn't define either ${{ inputs.docker-compose-service }}='${{ inputs.docker-compose-service }}' or DEFAULT_DOCKER_IMAGE_REPO='${DEFAULT_DOCKER_IMAGE_REPO} or DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}'. Check the logs!"
             exit 1
           fi
-          echo "::set-output name=defaultDockerImageRepo::$DEFAULT_DOCKER_IMAGE_REPO"
-          echo "::set-output name=defaultDockerService::${{ inputs.docker_compose_service }}"
-          echo "::set-output name=defaultDockerRegistry::$DEFAULT_DOCKER_REGISTRY"
-          echo "::set-output name=originalDockerImageTag::$ORIGINAL_DOCKER_IMAGE_TAG"
-          echo "::set-output name=githubRepoPaths::$GITHUB_REPOSITORY_PATHS"
+          echo "defaultDockerImageRepo=$DEFAULT_DOCKER_IMAGE_REPO" >> $GITHUB_OUTPUT
+          echo "defaultDockerService=${{ inputs.docker-compose-service }}" >> $GITHUB_OUTPUT
+          echo "defaultDockerRegistry=$DEFAULT_DOCKER_REGISTRY" >> $GITHUB_OUTPUT
+          echo "originalDockerImageTag=$ORIGINAL_DOCKER_IMAGE_TAG" >> $GITHUB_OUTPUT
+          echo "githubRepoPaths=$GITHUB_REPOSITORY_PATHS" >> $GITHUB_OUTPUT
 
-          echo "::set-output name=gitopsDeployEnv::$GITOPS_TARGET_ENV"
-          echo "::set-output name=gitopsDeploySegment::$GITOPS_TARGET_SEGMENT"
-          echo "::set-output name=gitopsDeployTargetRepo::$GITOPS_TARGET_REPO"
-          echo "::set-output name=gitopsDeployTargetRepoBranch::$GITOPS_TARGET_REPO_BRANCH"
-          echo "::set-output name=gitopsDeployTargetProvider::$GITOPS_TARGET_PROVIDER"
-          echo "::set-output name=gitopsDeployTargetRegion::$GITOPS_TARGET_REGION"
-          echo "::set-output name=gitopsDeployTargetType::$GITOPS_TARGET_TYPE"
-          echo "::set-output name=gitopsDeployUrl::$GITOPS_TARGET_URL"
+          echo "gitopsDeployEnv=$GITOPS_TARGET_ENV" >> $GITHUB_OUTPUT
+          echo "gitopsDeploySegment=$GITOPS_TARGET_SEGMENT" >> $GITHUB_OUTPUT
+          echo "gitopsDeployTargetRepo=$GITOPS_TARGET_REPO" >> $GITHUB_OUTPUT
+          echo "gitopsDeployTargetRepoBranch=$GITOPS_TARGET_REPO_BRANCH" >> $GITHUB_OUTPUT
+          echo "gitopsDeployTargetProvider=$GITOPS_TARGET_PROVIDER" >> $GITHUB_OUTPUT
+          echo "gitopsDeployTargetRegion=$GITOPS_TARGET_REGION" >> $GITHUB_OUTPUT
+          echo "gitopsDeployTargetType=$GITOPS_TARGET_TYPE" >> $GITHUB_OUTPUT
+          echo "gitopsDeployUrl=$GITOPS_TARGET_URL" >> $GITHUB_OUTPUT
 
-          echo "::set-output name=gitopsDeployDirektivHost::$GITOPS_TARGET_HOST"
-          echo "::set-output name=gitopsDeployDirektivApi::$GITOPS_TARGET_API"
-          echo "::set-output name=gitopsDeployDirektivNamespace::$GITOPS_TARGET_NAMESPACE"
-          echo "::set-output name=gitopsDeployDirektivLambdaType::$GITOPS_TARGET_LAMBDA_TYPE"
-          echo "::set-output name=gitopsDeployDirektivLambdaName::$GITOPS_TARGET_LAMBDA_NAME"
-          echo "::set-output name=gitopsDeployDirektivLambdaScale::$GITOPS_TARGET_LAMBDA_SCALE"
+          echo "gitopsDeployDirektivHost=$GITOPS_TARGET_HOST" >> $GITHUB_OUTPUT
+          echo "gitopsDeployDirektivApi=$GITOPS_TARGET_API" >> $GITHUB_OUTPUT
+          echo "gitopsDeployDirektivNamespace=$GITOPS_TARGET_NAMESPACE" >> $GITHUB_OUTPUT
+          echo "gitopsDeployDirektivLambdaType=$GITOPS_TARGET_LAMBDA_TYPE" >> $GITHUB_OUTPUT
+          echo "gitopsDeployDirektivLambdaName=$GITOPS_TARGET_LAMBDA_NAME" >> $GITHUB_OUTPUT
+          echo "gitopsDeployDirektivLambdaScale=$GITOPS_TARGET_LAMBDA_SCALE" >> $GITHUB_OUTPUT
 
       - name: Annotate Job with current information
         run: |
@@ -525,10 +747,18 @@ jobs:
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
           echo "## :page_facing_up: Metadata output" >> $GITHUB_STEP_SUMMARY
           echo "* :link: Env Url: ${GITOPS_TARGET_URL}" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
-#          echo "```json" >> $GITHUB_STEP_SUMMARY
-#          echo "```" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
+      #          echo "" >> $GITHUB_STEP_SUMMARY
+      #          echo "```json" >> $GITHUB_STEP_SUMMARY
+      #          echo "```" >> $GITHUB_STEP_SUMMARY
+      #          echo "" >> $GITHUB_STEP_SUMMARY
+
+      # Newer buildx setting:
+      # https://github.com/docker/setup-buildx-action/issues/105#issuecomment-910928571
+      # https://github.com/docker/buildx/issues/413#issuecomment-710656847
+      - name: Set up Docker Context for Buildx
+        id: buildx-context
+        run: |
+          docker context create builders-context
 
       # https://github.community/t/use-docker-layer-caching-with-docker-compose-build-not-just-docker/156049/3
       # https://github.com/docker/build-push-action/blob/master/docs/advanced/export-docker.md
@@ -539,6 +769,8 @@ jobs:
         # Only run the builds when building either DEV or STG
         if: ${{ github.ref_type == 'branch' }}
         uses: Viasat/docker-setup-buildx-action@master
+        with:
+          endpoint: builders-context
 
       - name: Annotate Job with current information
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
@@ -550,10 +782,10 @@ jobs:
           echo "## :whale: Docker Metadata" >> $GITHUB_STEP_SUMMARY
           echo "* Version: NEXT_PUBLIC_APP_VERSION=${{needs.code.outputs.gitopsDeployVersion}}" >> $GITHUB_STEP_SUMMARY
       #          echo "" >> $GITHUB_STEP_SUMMARY
-#          echo "```json" >> $GITHUB_STEP_SUMMARY
-#          echo 'outputs=${{ toJSON(steps.buildx.outputs) }}' >> $GITHUB_STEP_SUMMARY
-#          echo "```" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
+      #          echo "```json" >> $GITHUB_STEP_SUMMARY
+      #          echo 'outputs=${{ toJSON(steps.buildx.outputs) }}' >> $GITHUB_STEP_SUMMARY
+      #          echo "```" >> $GITHUB_STEP_SUMMARY
+      #          echo "" >> $GITHUB_STEP_SUMMARY
 
       # https://docs.github.com/en/packages/learn-github-packages/connecting-a-repository-to-a-package
       # https://github.community/t/github-container-registry-ghcr-io-packages-not-appearing-in-webinterface/130077
@@ -564,7 +796,7 @@ jobs:
         if: ${{ github.ref_type == 'branch' }}
         run: |
           # https://github.com/opencontainers/image-spec/blob/main/annotations.md
-          export LABEL_VALUE=https://<git-host>/${GITHUB_REPOSITORY}/tree/${{needs.code.outputs.defaultDockerImageBranchTag}}/${{ inputs.docker_compose_context }}
+          export LABEL_VALUE=https://<git-host>/${GITHUB_REPOSITORY}/tree/${{needs.code.outputs.defaultDockerImageBranchTag}}/${{ inputs.docker-compose-context }}
           echo "Adding labels to Dockerfile"
           # https://stackoverflow.com/questions/845863/how-to-use-in-an-xargs-command/70230514#70230514
           find . -name 'Dockerfile' -print0 | xargs -0 grep -iL "org.opencontainers.image.source" | xargs -0 -I{} sh -c 'echo "LABEL org.opencontainers.image.source ${LABEL_VALUE}" >> {}' -- {}
@@ -573,18 +805,18 @@ jobs:
           # https://docs.docker.com/engine/reference/commandline/buildx_bake/#file
 
           echo "Using Version: NEXT_PUBLIC_APP_VERSION=${{ needs.code.outputs.gitopsDeployVersion }}"
-          if [ -n "${{ inputs.docker_compose_file }}" ] && [ -f "${{ inputs.docker_compose_file}}" ]; then
+          if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file}}" ]; then
             echo "Specifying the buildx bake by the service compose file."
-            docker-compose -f ${{ inputs.docker_compose_file }} config ${{ inputs.docker_compose_service }};
-            docker buildx bake -f ${{ inputs.docker_compose_file }} ${{ inputs.docker_compose_service }} --print;
+            docker-compose -f ${{ inputs.docker-compose-file }} config ${{ inputs.docker-compose-service }};
+            docker buildx bake -f ${{ inputs.docker-compose-file }} ${{ inputs.docker-compose-service }} --print;
           else
-            docker-compose config ${{ inputs.docker_compose_service }}
-            docker buildx bake ${{ inputs.docker_compose_service }} --print
+            docker-compose config ${{ inputs.docker-compose-service }}
+            docker buildx bake ${{ inputs.docker-compose-service }} --print
           fi
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v1
+        uses: Viasat/docker-login-action@v2.2.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -607,17 +839,17 @@ jobs:
         with:
           push: true
           # https://github.com/docker/bake-action/pull/76
-          workdir: ./${{ inputs.docker_compose_context }}
+          workdir: ./${{ inputs.docker-compose-context }}
           targets: ${{steps.set_docker_image_settings.outputs.defaultDockerService}}
           builder: ${{ steps.buildx.outputs.name }}
-          files: ./${{ inputs.docker_compose_file }}
-          # Builds a docker image and create multiple tags based on the tags below for the ${{ inputs.docker_compose_service }} in docker-compose
+          files: ./${{ inputs.docker-compose-file }}
+          # Builds a docker image and create multiple tags based on the tags below for the ${{ inputs.docker-compose-service }} in docker-compose
           # All the properties from https://github.com/docker/buildx/blob/master/docs/reference/buildx_bake.md#set
           # https://github.community/t/use-docker-layer-caching-with-docker-compose-build-not-just-docker/156049/3
           # https://stackoverflow.com/questions/55756372/when-using-buildkit-with-docker-how-do-i-see-the-output-of-run-commands/55759337#55759337
           # https://github.com/docker/buildx/blob/master/docs/reference/buildx_bake.md#set
           # https://github.com/docker/buildx/issues/872#issuecomment-1014891886
-          # # ${{steps.set-docker-image-settings.outputs.defaultDockerService}} could be used in addition to ${{ inputs.docker_compose_service }}
+          # # ${{steps.set-docker-image-settings.outputs.defaultDockerService}} could be used in addition to ${{ inputs.docker-compose-service }}
           set: |
             ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.tags=${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
 
@@ -627,20 +859,24 @@ jobs:
         run: |
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
           echo "* Built and pushed docker image: ${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
-#          echo "```json" >> $GITHUB_STEP_SUMMARY
-#          echo 'outputs=${{ toJSON(steps.docker-bake.outputs) }}' >> $GITHUB_STEP_SUMMARY
-#          echo "```" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
+  #          echo "" >> $GITHUB_STEP_SUMMARY
+  #          echo "```json" >> $GITHUB_STEP_SUMMARY
+  #          echo 'outputs=${{ toJSON(steps.docker-bake.outputs) }}' >> $GITHUB_STEP_SUMMARY
+  #          echo "```" >> $GITHUB_STEP_SUMMARY
+  #          echo "" >> $GITHUB_STEP_SUMMARY
 
   check-build:
     name: 🛡️ check-build
     needs: [code, build]
-    runs-on: dind
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+
+    # As build depends on test and lint, it would not execute, however, always guarantees it will run independently
+    # https://docs.github.com/en/actions/learn-github-actions/contexts#needs-context
+    if: always()
 
     # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
     # Only run the builds when building either DEV or STG
-    if: ${{ github.ref_type == 'branch' }}
+    # if: github.ref_type == 'branch'
 
     # https://github.community/t/sharing-a-variable-between-jobs/16967/14
     outputs:
@@ -657,7 +893,7 @@ jobs:
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v2
+        uses: actions/checkout@v3.5.3
         with:
           fetch-depth: 1
 
@@ -665,10 +901,10 @@ jobs:
         run: |
           env
           # Find out the name of the docker image declared in the docker-compose image section of the default service
-          if [ -n "${{ inputs.docker_compose_file }}" ] && [ -f "${{ inputs.docker_compose_file }}" ]; then
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker_compose_file }} config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker_compose_service }} '.services[$service].image');
+          if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker-compose-file }} config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           else
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker_compose_service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           fi
           echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
           ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
@@ -687,22 +923,22 @@ jobs:
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
           echo "# :page_with_curl: Using Metadata " >> $GITHUB_STEP_SUMMARY
 
-#          echo "" >> $GITHUB_STEP_SUMMARY
-#          echo "```json" >> $GITHUB_STEP_SUMMARY
-#          for JSON_LINE in "${{ toJSON(needs.code.outputs) }}"; do
-#            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
-#          done
-#          echo "" >> $GITHUB_STEP_SUMMARY
-#          for JSON_LINE in "${{ toJSON(needs.build.outputs) }}"; do
-#            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
-#          done
-#          echo 'build_outputs=${{ toJSON(needs.build.outputs) }}' >> $GITHUB_STEP_SUMMARY
-#          echo "```" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
+      #          echo "" >> $GITHUB_STEP_SUMMARY
+      #          echo "```json" >> $GITHUB_STEP_SUMMARY
+      #          for JSON_LINE in "${{ toJSON(needs.code.outputs) }}"; do
+      #            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
+      #          done
+      #          echo "" >> $GITHUB_STEP_SUMMARY
+      #          for JSON_LINE in "${{ toJSON(needs.build.outputs) }}"; do
+      #            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
+      #          done
+      #          echo 'build_outputs=${{ toJSON(needs.build.outputs) }}' >> $GITHUB_STEP_SUMMARY
+      #          echo "```" >> $GITHUB_STEP_SUMMARY
+      #          echo "" >> $GITHUB_STEP_SUMMARY
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v1
+        uses: Viasat/docker-login-action@v2.2.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -717,11 +953,12 @@ jobs:
         # To be referring to for results https://docs.github.com/en/actions/creating-actions/creating-a-docker-container-action#example-using-a-public-action
         id: prisma_cloud_scan
         uses: <your-org>/prisma-cloud-action@develop
-        if: ${{ inputs.vionix_devsecops_prisma_project != '' }}
+        if: ${{ inputs.vionix-devsecops-prisma-project != '' }}
         continue-on-error: true
         with:
-          prisma-cloud-url: https://${{ inputs.vionix_devsecops_prisma_domain }}
-          prisma-cloud-project: ${{ inputs.vionix_devsecops_prisma_project }}
+          prisma-cloud-url: https://${{ inputs.vionix-devsecops-prisma-domain }}
+          prisma-cloud-project: ${{ inputs.vionix-devsecops-prisma-project }}
+          prisma-cloud-twistcli-docker-image: ${{ inputs.vionix-devsecops-prisma-twistcli-docker-image }}
           #### TODO: Use vault secrets management
           prisma-cloud-username: ${{secrets.SECENG_DEVSECOPS_CLIENT_PRISMA_USERNAME}}
           prisma-cloud-password: ${{secrets.SECENG_DEVSECOPS_CLIENT_PRISMA_PASSWORD}}
@@ -731,50 +968,52 @@ jobs:
 
       # https://stackoverflow.com/questions/59175332/using-output-from-a-previous-job-in-a-new-one-in-a-github-action/61236803#61236803
       - name: Set outputs for Scan results
-        if: ${{ inputs.vionix_devsecops_prisma_project != '' }}
+        if: ${{ inputs.vionix-devsecops-prisma-project != '' }}
         id: scan-results-collection
         run: |
           echo 'scan-outputs=${{ toJSON(steps.prisma_cloud_scan.outputs) }}'
           echo "Scan results URL = ${{ steps.prisma_cloud_scan.outputs.scan-results-url }}"
           echo "Passed Compliance? ${{ steps.prisma_cloud_scan.outputs.passed-compliance-scan }}"
           echo "Passed Vulnerabilities? ${{ steps.prisma_cloud_scan.outputs.passed-vulnerability-scan }}"
-          echo "::set-output name=scanResultsUrl::${{ steps.prisma_cloud_scan.outputs.scan-results-url }}"
-          echo "::set-output name=scanResultsId::${{ steps.prisma_cloud_scan.outputs.scan-results-id }}"
-          echo "::set-output name=scanResultsFilename::${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}"
-          echo "::set-output name=passedComplianceScan::${{ steps.prisma_cloud_scan.outputs.passed-compliance-scan }}"
-          echo "::set-output name=passedVulnerabilitiesScan::${{ steps.prisma_cloud_scan.outputs.passed-vulnerability-scan }}"
+          echo "scanResultsUrl=${{ steps.prisma_cloud_scan.outputs.scan-results-url }}" >> $GITHUB_OUTPUT
+          echo "scanResultsId=${{ steps.prisma_cloud_scan.outputs.scan-results-id }}" >> $GITHUB_OUTPUT
+          echo "scanResultsFilename=${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}" >> $GITHUB_OUTPUT
+          echo "passedComplianceScan=${{ steps.prisma_cloud_scan.outputs.passed-compliance-scan }}" >> $GITHUB_OUTPUT
+          echo "passedVulnerabilitiesScan=${{ steps.prisma_cloud_scan.outputs.passed-vulnerability-scan }}" >> $GITHUB_OUTPUT
 
       - name: Scan result outputs
-        if: ${{ inputs.vionix_devsecops_prisma_project != '' }}
+        if: ${{ inputs.vionix-devsecops-prisma-project != '' }}
         run: |
           echo 'scan-outputs=${{ toJSON(steps.scan-results-collection.outputs) }}'
 
       - name: Annotate Job with current information
-        if: ${{ inputs.vionix_devsecops_prisma_project != '' }}
+        if: ${{ inputs.vionix-devsecops-prisma-project != '' }}
         run: |
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
           echo "# :microscope: Scanned Docker Image " >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "![logo](https://res.cloudinary.com/crunchbase-production/image/upload/c_lpad,h_50,w_50,f_auto,b_white,q_auto:eco,dpr_1/rfuwf3yqq2cermkmrej6) Prisma Cloud Scan" >> $GITHUB_STEP_SUMMARY
           echo "* [Scan Results](${{ steps.prisma_cloud_scan.outputs.scan-results-url }})" >> $GITHUB_STEP_SUMMARY
-#          echo "```json" >> $GITHUB_STEP_SUMMARY
-#          echo 'code_outputs=${{ toJSON(steps.scan-results-collection.outputs) }}' >> $GITHUB_STEP_SUMMARY
-#          echo "```" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
+  #          echo "```json" >> $GITHUB_STEP_SUMMARY
+  #          echo 'code_outputs=${{ toJSON(steps.scan-results-collection.outputs) }}' >> $GITHUB_STEP_SUMMARY
+  #          echo "```" >> $GITHUB_STEP_SUMMARY
+  #          echo "" >> $GITHUB_STEP_SUMMARY
 
   deploy:
     name: 🚀 deploy
     # https://stackoverflow.com/questions/63148639/create-dependencies-between-jobs-in-github-actions/63148947#63148947
     # https://github.community/t/sharing-a-variable-between-jobs/16967/14
     needs: [code, build]
-    runs-on: dind
-    container:
-      image: dockerhub.docker.<artifactory-host>/docker:20.10.17-dind
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+
+    # As build depends on test and lint, it would not execute, however, always guarantees it will run independently
+    # https://docs.github.com/en/actions/learn-github-actions/contexts#needs-context
+    if: always()
 
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v2
+        uses: actions/checkout@v3.5.3
         with:
           fetch-depth: 1
 
@@ -786,10 +1025,10 @@ jobs:
 
           env
           # Find out the name of the docker image declared in the docker-compose image section of the default service
-          if [ -n "${{ inputs.docker_compose_file }}" ] && [ -f "${{ inputs.docker_compose_file }}" ]; then
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker_compose_file }} config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker_compose_service }} '.services[$service].image');
+          if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker-compose-file }} config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           else
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker_compose_service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | docker run --rm -i dockerhub.docker.<artifactory-host>/mikefarah/yq e . - -o json | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           fi
           echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
           ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
@@ -807,17 +1046,15 @@ jobs:
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v1
+        uses: Viasat/docker-login-action@v2.2.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
           password: ${{ secrets.ARTIFACTORY_SVC_PASS }}
 
-      - name: Pull built docker-image 
+      - name: Pull built docker-image
         run: |
           docker pull ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
-          echo "Current images"
-          docker image ls -a
 
       - name: Tag docker images with other tags for DEV or STG
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
@@ -834,6 +1071,8 @@ jobs:
         # Only run the builds when building either DEV or STG
         if: ${{ github.ref_type == 'tag' }}
         run: |
+          echo "code=${{ toJSON(needs.code.outputs) }}"
+          echo "build=${{ toJSON(needs.build.outputs) }}"
           docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{needs.build.outputs.defaultDockerImageRepo}}:${{ needs.code.outputs.gitopsDeployVersion }}
           echo "Current images"
           docker image ls -a
@@ -901,9 +1140,11 @@ jobs:
     # https://stackoverflow.com/questions/63148639/create-dependencies-between-jobs-in-github-actions/63148947#63148947
     # https://github.community/t/sharing-a-variable-between-jobs/16967/14
     needs: [code, build, deploy]
-    runs-on: dind
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
 
-    if: ${{ inputs.gitops_deploy_workflow != '' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') }}
+    # always() As build depends on test and lint, it would not execute, however, always guarantees it will run independently
+    # https://docs.github.com/en/actions/learn-github-actions/contexts#needs-context
+    if: always() && inputs.gitops-deploy-workflow != '' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' || github.ref_type == 'tag')
 
     # providing permissions https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idpermissions
     permissions:
@@ -919,7 +1160,7 @@ jobs:
 
     steps:
       - name: Checkout deploy repository for all ENVs if the workflow is defined
-        uses: actions/checkout@v3
+        uses: actions/checkout@v3.5.3
         with:
           repository: ${{ needs.build.outputs.gitopsDeployTargetRepo }}
           ref: ${{ needs.build.outputs.gitopsDeployTargetRepoBranch }}
@@ -965,13 +1206,11 @@ jobs:
           echo "Data to post '${DATA_TO_POST}'"
           echo "Posting at curl -i -X POST ${FUNCTION_API} --header 'Content-Type: application/json' --data '${DATA_TO_POST}'"
           curl -i -X POST ${FUNCTION_API} --header 'Content-Type: application/json' --data "${DATA_TO_POST}"
-          
           echo "Getting it at curl -fsSL -i ${FUNCTION_SERVICE_API}"
           curl -fsSL -i ${FUNCTION_SERVICE_API}
 
-
       - name: Commits the code to the repo
-        uses:  stefanzweifel/git-auto-commit-action@v4.15.1
+        uses: stefanzweifel/git-auto-commit-action@v4.15.1
         id: auto-commit-action
         with:
           commit_user_name: ${{needs.code.outputs.committerName}}
@@ -1004,15 +1243,14 @@ jobs:
         run: |
           echo "# :building_construction: no changes to deployed" >> $GITHUB_STEP_SUMMARY
 
-  report:
+  notify:
     name: 📢 notify
     # https://stackoverflow.com/questions/63148639/create-dependencies-between-jobs-in-github-actions/63148947#63148947
     # https://github.community/t/sharing-a-variable-between-jobs/16967/14
-    runs-on: self-hosted
+    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
 
     # https://stackoverflow.com/questions/58858429/how-to-run-a-github-actions-step-even-if-the-previous-step-fails-while-still-f/58859404#58859404
-    if: ${{ always() && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' || github.ref_type == 'tag') }}
-
+    if: ${{ always() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' || github.ref_type == 'tag') }}
 
     # https://github.com/github-community/community/discussions/15452#discussioncomment-2668767
     #continue-on-error: true
@@ -1033,7 +1271,7 @@ jobs:
       - uses: technote-space/workflow-conclusion-action@v3.0.1
 
       - name: Slack Notification of successful build of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-        uses: wearerequired/slack-messaging-action@v2.0.0
+        uses: wearerequired/slack-messaging-action@v2.0.2
         # Populated by technote-space-workflow-conclusion-action above
         # # neutral, success, skipped, cancelled, timed_out, action_required, failure
         if: ${{ env.WORKFLOW_CONCLUSION == 'success' }}
@@ -1085,7 +1323,7 @@ jobs:
             }
 
       - name: Slack Notification build failure of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-        uses: wearerequired/slack-messaging-action@v2.0.0
+        uses: wearerequired/slack-messaging-action@v2.0.2
 
         # Populated by technote-space-workflow-conclusion-action above
         # # neutral, success, skipped, cancelled, timed_out, action_required, failure
