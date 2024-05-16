@@ -7,13 +7,6 @@
 
 name: docker-image-devsecops-check
 
-# Avoid multiple CI jobs to execute for multiple commits in a given branch
-# section #6: Saving Computation Time by Stopping Obsolete Workflows
-concurrency:
-  group: docker-image-devsecops-check-${{ github.ref }}-1
-  cancel-in-progress: true
-
-
 on:
   # Manual workflow execution
   # https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#workflow_dispatch
@@ -21,6 +14,12 @@ on:
   # https://github.com/orgs/community/discussions/25595#discussioncomment-3248417
   workflow_call:
     inputs:
+    
+      docker-compose-context:
+        description: "The location where the docker compose is available"
+        required: false
+        type: string
+        default: .
 
       docker-compose-file:
         description: "Docker Compose File to use"
@@ -90,7 +89,6 @@ jobs:
 
     # https://github.community/t/sharing-a-variable-between-jobs/16967/14
     outputs:
-      githubActionJobName: ${{steps.set_base_values.outputs.githubActionJobName}}
       githubActionJobUrl: ${{steps.set_base_values.outputs.githubActionJobUrl}}
       githubActionRunId: ${{steps.set_base_values.outputs.githubActionRunId}}
       githubOrg: ${{steps.set_base_values.outputs.githubOrg}}
@@ -103,7 +101,6 @@ jobs:
       buildDateTime: ${{steps.set_base_values.outputs.buildDateTime}}
       gitopsDeployVersion: ${{steps.set_base_values.outputs.gitopsDeployVersion}}
       defaultDockerImageBranchShaTag: ${{steps.set_base_values.outputs.defaultDockerImageBranchShaTag}}
-
       defaultDockerRegistry: ${{steps.set_docker_image_settings.outputs.defaultDockerRegistry}}
       defaultDockerImageRepo: ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}
       defaultDockerService: ${{steps.set_docker_image_settings.outputs.defaultDockerService}}
@@ -112,24 +109,6 @@ jobs:
       dockerImageArtifactoryUrl: ${{steps.set_docker_image_settings.outputs.dockerImageArtifactoryUrl}}
 
     steps:
-      - name: Provided input to the app
-        run: |
-          echo "Inputs=${{ toJSON(inputs) }}"
-
-      - name: Annotate Job with current information
-        run: |
-          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-          echo "# 🔧 code Job Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-      - name: Annotate Job with current information
-        run: |
-          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-          echo "## :recycle: Needs refactoring" >> $GITHUB_STEP_SUMMARY
-          echo "* Installed latest git to self-hosted to be able to see the .git metadata dir " >> $GITHUB_STEP_SUMMARY
-          echo "  * https://github.com/actions/checkout/issues/335#issuecomment-763159788 " >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
       - name: Fetch all history and have .git locally for inspection
         uses: actions/checkout@v3.5.3
         with:
@@ -149,6 +128,7 @@ jobs:
         run: |
           export DEFAULT_DOCKER_IMAGE_VERSION=${{ github.event.pull_request.head.sha }}
           echo "DEFAULT_DOCKER_IMAGE_VERSION=${DEFAULT_DOCKER_IMAGE_VERSION}" >> $GITHUB_ENV
+
           # The repo name only without refs
           # https://stackoverflow.com/questions/13570327/how-to-delete-a-substring-using-shell-script/46104342#46104342
           BRANCH_TAG=${GITHUB_HEAD_REF}
@@ -157,13 +137,14 @@ jobs:
           BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG} | sed -e 's/\//-/g')
           BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG_FOR_VERSION} | sed -e 's/#/-/g')
           echo "BRANCH_TAG_FOR_VERSION=${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
+
           # The branch and sha together makes it easier to find
           GIT_SHORT_SHA=${DEFAULT_DOCKER_IMAGE_VERSION:0:7}
           echo "GIT_SHORT_SHA=${GIT_SHORT_SHA}" >> $GITHUB_ENV
           echo "BRANCH_SHA_TAG=${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
           echo "NEXT_PUBLIC_APP_VERSION=${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
+
           # For twistcli
-          echo "BUILD_JOB_NAME=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> $GITHUB_ENV
           echo "BUILD_JOB_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> $GITHUB_ENV
           # https://stackoverflow.com/questions/60942067/get-current-date-and-time-in-github-workflows/60942437#60942437
           BUILD_DATE_TIME=$(date +'%Y-%m-%d %H:%m:%S %Z')
@@ -183,7 +164,6 @@ jobs:
           # The below outputs a JSON array of check tasks for each subproject
           #  variable https://www.cynkra.com/blog/2020-12-23-dynamic-gha/
           # https://github.community/t/sharing-a-variable-between-jobs/16967/14
-          echo "githubActionJobName=$BUILD_JOB_NAME" >> $GITHUB_OUTPUT
           echo "githubActionJobUrl=$BUILD_JOB_URL" >> $GITHUB_OUTPUT
           echo "githubActionRunId=$GITHUB_RUN_ID" >> $GITHUB_OUTPUT
           echo "defaultDockerImageVersion=$DEFAULT_DOCKER_IMAGE_VERSION" >> $GITHUB_OUTPUT
@@ -197,26 +177,6 @@ jobs:
           echo "githubOrg=$GITHUB_REPOSITORY_OWNER" >> $GITHUB_OUTPUT
           echo "gitopsDeployVersion=$NEXT_PUBLIC_APP_VERSION" >> $GITHUB_OUTPUT
 
-      # https://docs.github.com/en/actions/learn-github-actions/contexts#example-printing-context-information-to-the-log
-      # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-      - name: Annotate Job with current information
-        run: |
-          echo "```json" >> $GITHUB_STEP_SUMMARY
-          for JSON_LINE in "${{ toJSON(steps.set_base_values.outputs) }}"; do
-            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
-          done
-          echo "```" >> $GITHUB_STEP_SUMMARY
-          echo "## :page_facing_up: Metadata output" >> $GITHUB_STEP_SUMMARY
-          echo "# :building_construction: Deployment Plan" >> $GITHUB_STEP_SUMMARY
-          echo "* :octocat: Deploy repo: ${GITOPS_TARGET_REPO}" >> $GITHUB_STEP_SUMMARY
-          echo "* :herb: Deploy repo branch: ${GITOPS_TARGET_REPO_BRANCH}" >> $GITHUB_STEP_SUMMARY
-          echo "* :cloud: Provider: ${GITOPS_TARGET_PROVIDER}" >> $GITHUB_STEP_SUMMARY
-          echo "* :world_map: Region: ${GITOPS_TARGET_REGION}" >> $GITHUB_STEP_SUMMARY
-          echo "* :compass: Segment: ${GITOPS_TARGET_SEGMENT}" >> $GITHUB_STEP_SUMMARY
-          echo "* :ice_cube: Type: ${GITOPS_TARGET_TYPE}" >> $GITHUB_STEP_SUMMARY
-          echo "* :canoe: Env: ${GITOPS_TARGET_ENV}" >> $GITHUB_STEP_SUMMARY
-          echo "* :bookmark: App Version: ${NEXT_PUBLIC_APP_VERSION}" >> $GITHUB_STEP_SUMMARY
-
       - name: Generate tokens for building the image
       # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
       # Only run the builds when building either DEV or STG
@@ -227,17 +187,21 @@ jobs:
           echo "SECENG_DEVSECOPS_CLIENT_TWISTLOCK_TOKEN_TYPE=Basic" >> $GITHUB_ENV
 
       - name: Find out the image repo name and version
+        working-directory: ${{ inputs.docker-compose-context }}
         run: |
           env
           # Find out the name of the docker image declared in the docker-compose image section of the default service
           if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           else
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           fi
-          echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
           ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
+          DEFAULT_DOCKER_IMAGE_REPO=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $1 }')
+
+          echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
           echo "ORIGINAL_DOCKER_IMAGE_TAG=${ORIGINAL_DOCKER_IMAGE_TAG}" >> $GITHUB_ENV
+
           # The registry is the first part of the registry/repo/folder
           DEFAULT_DOCKER_REGISTRY=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F "/" '{print $1}')
           echo "DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}" >> $GITHUB_ENV
@@ -295,20 +259,26 @@ jobs:
       scanErrorMessage: ${{steps.scan-results-collection.outputs.scan-error-message}}
       scanErrorStatusCode: ${{steps.scan-results-collection.outputs.scan-error-status-code}}
 
+    strategy:
+      # requirement potential onboardings with failures should not break others
+      # https://docs.github.com/en/actions/using-jobs/using-a-matrix-for-your-jobs#handling-failures
+      fail-fast: false
+      matrix:
+        scanner: [prisma-cloud, syft]
+
     steps:
 
-      - name: Annotate Job with current information
+      - name: Set env vars for the scans
         run: |
           echo "DEFAULT_DOCKER_IMAGE_REPO=${{needs.code.outputs.defaultDockerImageRepo}}" >> $GITHUB_ENV
           echo "DEFAULT_DOCKER_REGISTRY=${{needs.code.outputs.defaultDockerRegistry}}" >> $GITHUB_ENV
           echo "ORIGINAL_DOCKER_IMAGE_TAG=${{needs.code.outputs.originalDockerImageTag}}" >> $GITHUB_ENV
 
-          for JSON_LINE in "${{ toJSON(needs.code.outputs) }}"; do
-            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
-          done
-
           env
 
+      - name: Annotate Job with current information
+        if: ${{ matrix.scanner == 'prisma-cloud' }}
+        run: |
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
           echo "# 🛡️ check-build Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -323,9 +293,9 @@ jobs:
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
           password: ${{ secrets.ARTIFACTORY_SVC_PASS }}
 
-      - name: Wait for built docker image ${{needs.code.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
+      - name: Wait for built docker image ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
         run: |
-          IMAGE=${{ needs.code.outputs.defaultDockerImageRepo }}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
+          IMAGE=${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
           attempt=0
           total=$(( ${{ inputs.vionix-devsecops-prisma-wait-for-build }} / 10 ))
           while ! docker pull $IMAGE; do
@@ -340,12 +310,21 @@ jobs:
             sleep 10
           done
 
+      - name: Annotate Job with current information with SBOM
+        if: ${{ matrix.scanner == 'syft' }}
+        uses: Viasat/vionix/actions/docker/sbom-reporter@main
+        id: docker-sbom-report
+        with:
+          git-revision: ${{ needs.code.outputs.gitShortSha }}
+          docker-image-repo-tag: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
+          add-comment-to-current-pr: true
+ 
       # Run the Twistlock action https://<git-host>/<your-org>/prisma-cloud-action
       - name: Scan Docker Image with Prisma twistcli
         uses: <your-org>/twistcli-action@v1.0.0-RC2
         # To be referring to for results https://docs.github.com/en/actions/creating-actions/creating-a-docker-container-action#example-using-a-public-action
         id: prisma_cloud_scan
-        if: ${{ inputs.vionix-devsecops-prisma-project != '' }}
+        if: ${{ inputs.vionix-devsecops-prisma-project != '' && matrix.scanner == 'prisma-cloud' }}
         continue-on-error: true
         with:
           prisma-cloud-url: https://${{ inputs.vionix-devsecops-prisma-domain }}
@@ -355,11 +334,11 @@ jobs:
           prisma-cloud-password: ${{secrets.SECENG_DEVSECOPS_CLIENT_PRISMA_PASSWORD}}
           prisma-cloud-job-name: ${{ github.repository }}
           prisma-cloud-job-url: ${{needs.code.outputs.githubActionJobUrl }}
-          docker-image-tag-to-scan: ${{needs.code.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
+          docker-image-tag-to-scan: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
 
       # https://stackoverflow.com/questions/59175332/using-output-from-a-previous-job-in-a-new-one-in-a-github-action/61236803#61236803
       - name: Set outputs for Scan results
-        if: ${{ inputs.vionix-devsecops-prisma-project != '' }}
+        if: ${{ inputs.vionix-devsecops-prisma-project != '' && matrix.scanner == 'prisma-cloud' }}
         id: scan-results-collection
         run: |
           echo 'scan-outputs=${{ toJSON(steps.prisma_cloud_scan.outputs) }}'
@@ -380,104 +359,22 @@ jobs:
           echo "scanErrorStatusCode=${{ steps.prisma_cloud_scan.outputs.scan-error-status-code }}" >> $GITHUB_OUTPUT
 
       - name: Scan result outputs
-        if: ${{ inputs.vionix-devsecops-prisma-project != '' }}
+        if: ${{ inputs.vionix-devsecops-prisma-project != '' && matrix.scanner == 'prisma-cloud' }}
         run: |
           echo 'scan-outputs=${{ toJSON(steps.scan-results-collection.outputs) }}'
 
-      - name: Annotate Job with current information
-        if: ${{ inputs.vionix-devsecops-prisma-project != '' }}
-        run: |
-          echo "Scan results file: ${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}"
-          cat ${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}
-
-          echo "# :microscope: Scanned Docker Image" >> prisma-cloud-report.md
-          echo "" >> prisma-cloud-report.md
-          echo "> * **Prisma Cloud Domain**: ${{ inputs.vionix-devsecops-prisma-domain }}" >> prisma-cloud-report.md
-          echo "> * **Project Name**: ${{ inputs.vionix-devsecops-prisma-project }}" >> prisma-cloud-report.md
-          echo "> * **Full Results**: [See Prisma Cloud results in project ${{ inputs.vionix-devsecops-prisma-project }}](${{ steps.prisma_cloud_scan.outputs.scan-results-url }})" >> prisma-cloud-report.md
-
-          echo "### :whale: Artifactory Repository" >> prisma-cloud-report.md
-          echo "" >> prisma-cloud-report.md
-          echo "> * **Docker Image**: [${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}](${{ needs.code.outputs.dockerImageArtifactoryUrl }})" >> prisma-cloud-report.md
-          echo "> Review each layer in Artifactory and update the code here to improve the report below" >> prisma-cloud-report.md
-          echo "> * Formatted by Vionix DevSecOps Platform" >> prisma-cloud-report.md
-
-          if [ "${{ steps.prisma_cloud_scan.outputs.scan-error-message }}" != "" ]; then
-            export ERROR_MESSAGE="${{ steps.prisma_cloud_scan.outputs.scan-error-message }}"
-            export STATUS_CODE="${{ steps.prisma_cloud_scan.outputs.scan-error-status-code }}"
-
-            echo "" >> prisma-cloud-report.md
-            echo "## :police-car-light: ERROR SCANNING: ${STATUS_CODE} Error while Scanning with Prisma Cloud" >> prisma-cloud-report.md
-            echo "* ${ERROR_MESSAGE}" >> $GITHUB_STEP_SUMMARY
-
-            echo "::error title=${STATUS_CODE} Error while Scanning with Prisma Cloud::${ERROR_MESSAGE}"
-            exit 2
-
-          else
-
-            input_file=${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}
-            count_critical=$(cat ${input_file} | jq -r '.results[0].vulnerabilityDistribution.critical')
-            count_high=$(cat ${input_file} | jq -r '.results[0].vulnerabilityDistribution.high')
-            medium=$(cat ${input_file} | jq -r '.results[0].vulnerabilityDistribution.medium')
-            low=$(cat ${input_file} | jq -r '.results[0].vulnerabilityDistribution.low')
-            total_count=$(cat ${input_file} | jq -r '.results[0].vulnerabilityDistribution.total')
-
-            count_lowers=$((medium+low))
-            echo ">" >> prisma-cloud-report.md
-            echo "> (${total_count}) 🚨 ${count_critical} critical ⚠️ ${count_high} high ℹ️ ${medium} medium ❓ ${low} low  " >> prisma-cloud-report.md
-
-            echo "" >> prisma-cloud-report.md
-            echo "| ID | STATUS | CVSS | PACKAGE | PUBLISHED | DESCRIPTION |" >> header-prisma-cloud-report.md
-            echo "|----|--------|------|---------|-----------|-------------|" >> header-prisma-cloud-report.md
-
-            cat header-prisma-cloud-report.md >> critical-prisma-cloud-report-table.md;
-            cat header-prisma-cloud-report.md >> high-prisma-cloud-report-table.md;
-            cat header-prisma-cloud-report.md >> lowers-prisma-cloud-report-table.md;
-
-            jq -r '.results[0].vulnerabilities[] | [.id, .status, .cvss, .packageName, .packageVersion, .severity, .publishedDate, .discoveredDate, .description] | @tsv' "${input_file}" | \
-            while IFS=$'\t' read -r id status cvss packageName packageVersion severity publishedDate discoveredDate description; do
-              if [ "${severity}" == "critical" ]; then
-                echo "| [${id}](https://nvd.nist.gov/vuln/detail/${id}) | ${status} | [${cvss}](https://www.sans.org/blog/what-is-cvss/) ${severity} | ${packageName}@${packageVersion} | ${publishedDate} | ${description} |" >> critical-prisma-cloud-report-table.md;
-
-              elif [ "${severity}" == "high" ]; then
-                echo "| [${id}](https://nvd.nist.gov/vuln/detail/${id}) | ${status} | [${cvss}](https://www.sans.org/blog/what-is-cvss/) ${severity} | ${packageName}@${packageVersion} | ${publishedDate} | ${description} |" >> high-prisma-cloud-report-table.md;
-
-              else
-                echo "| [${id}](https://nvd.nist.gov/vuln/detail/${id}) | ${status} | [${cvss}](https://www.sans.org/blog/what-is-cvss/) ${severity} | ${packageName}@${packageVersion} | ${publishedDate} | ${description} |" >> lowers-prisma-cloud-report-table.md;
-              fi
-            done
-
-            echo "## 🚨 There are ${count_critical} critical CVEs" >> prisma-cloud-report.md
-            echo "> * **FSP Compliance Policy**: [resolve them ASAP!](https://<scorecard-host>/faq)" >> prisma-cloud-report.md
-            echo "<details><summary>🚨 See all the ${count_critical} results with links to https://nvd.nist.gov/vuln/detail</summary>" >> prisma-cloud-report.md
-            echo "" >> prisma-cloud-report.md
-            cat critical-prisma-cloud-report-table.md >> prisma-cloud-report.md
-            echo "</details>" >> prisma-cloud-report.md
-            echo "" >> prisma-cloud-report.md
-
-            echo "## ⚠️ There are ${count_high} high CVEs" >> prisma-cloud-report.md
-            echo "> * **FSP Compliance Policy**: [resolve them soon!](https://<scorecard-host>/faq)" >> prisma-cloud-report.md
-            echo "<details><summary>⚠️ See all the ${count_high} results with links to https://nvd.nist.gov/vuln/detail</summary>" >> prisma-cloud-report.md
-            echo "" >> prisma-cloud-report.md
-            cat high-prisma-cloud-report-table.md >> prisma-cloud-report.md
-            echo "</details>" >> prisma-cloud-report.md
-            echo "" >> prisma-cloud-report.md
-
-            echo "## ℹ️ There are ${count_lowers} medium and low CVEs" >> prisma-cloud-report.md
-            echo "> * **FSP Compliance Policy**: [plan to remove them!](https://<scorecard-host>/faq)" >> prisma-cloud-report.md
-            echo "<details><summary>ℹ️ See all the ${count_lowers} results with links to https://nvd.nist.gov/vuln/detail</summary>" >> prisma-cloud-report.md
-            echo "" >> prisma-cloud-report.md
-            cat lowers-prisma-cloud-report-table.md >> prisma-cloud-report.md
-            echo "</details>" >> prisma-cloud-report.md
-            echo "" >> prisma-cloud-report.md
-
-            cat prisma-cloud-report.md >> $GITHUB_STEP_SUMMARY;
-          fi
-
-      - name: Add Prisma Cloud PR Comment
-        uses: marocchino/sticky-pull-request-comment@v2
-        if: github.event_name == 'pull_request'
+      - name: Annotate workflow Summary with current information
+        if: ${{ inputs.vionix-devsecops-prisma-project != '' && matrix.scanner == 'prisma-cloud' }}
+        uses: Viasat/vionix/actions/docker/prisma-cloud-scan-reporter@main
+        id: prisma-cloud-scan-report
         with:
-          header: docker-image-prisma-scan-result
-          recreate: true
-          path: prisma-cloud-report.md
+          git-revision: ${{ needs.code.outputs.gitShortSha }}
+          docker-image-repo-tag: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
+          docker-image-registry-url: ${{ needs.code.outputs.dockerImageArtifactoryUrl }}
+          prisma-cloud-domain: https://${{ inputs.vionix-devsecops-prisma-domain }}
+          prisma-cloud-project: ${{ inputs.vionix-devsecops-prisma-project }}
+          prisma-cloud-report-file-path: ${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}
+          prisma-cloud-scan-results-url: ${{ steps.prisma_cloud_scan.outputs.scan-results-url }}
+          prisma-cloud-scan-exit-status-code: ${{ steps.prisma_cloud_scan.outputs.scan-error-status-code }}
+          prisma-cloud-scan-errors: ${{ steps.prisma_cloud_scan.outputs.scan-error-message }}
+ 

@@ -9,7 +9,7 @@ name: docker-image-devsecops-cicd
 # Avoid multiple CI jobs to execute for multiple commits in a given branch
 # section #6: Saving Computation Time by Stopping Obsolete Workflows
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 on:
@@ -60,7 +60,7 @@ on:
         required: false
         type: string
         default: Dockerfile
-      
+
       docker-build-sonarqube-project-id:
         description: "The name of the sonarqube project that should be used when scanning the Dockerfiles"
         required: false
@@ -70,6 +70,12 @@ on:
         description: "If there's extra build envs placed to the file specified by this value"
         required: false
         type: string
+
+      docker-submit-sbom:
+        description: "Submits the sbom of the docker image to the dependency graph + GHAS"
+        required: false
+        type: string
+        default: "false"
 
       # There's still a possibility that the image is never built, so this will timeout and fail the execution. Make sure to analize the situation.
       docker-compose-releases-wait-for-build:
@@ -82,7 +88,7 @@ on:
         description: "Cloud provider workflow deploy the repo using k8s"
         required: false
         type: string
-      
+
       artifactory-deploy-repo-type:
         description: "The type of deployment artifact to use"
         type: string
@@ -207,11 +213,26 @@ jobs:
 
       # Write directly to GITHUB_ENV so that all steps have access to the same values
       # https://docs.github.com/en/actions/learn-github-actions/environment-variables#passing-values-between-steps-and-jobs-in-a-workflow
-      - name: Set default envs from for tags and names
+      - name: Set default commit sha for TAG push
+        if: github.ref_type == 'tag'
         run: |
-          env
+          echo "Retrieving the last commit before the merge, which is the top of the develop branch"
+          git --no-pager log --format="%h %B" --oneline -n 5
+          BEFORE_MERGE_SHA=$(git --no-pager rev-list HEAD^1..HEAD --max-parents=1 --max-count=1)
+          echo "DEFAULT_DOCKER_IMAGE_VERSION=${BEFORE_MERGE_SHA}" >> $GITHUB_ENV
+
+      # Write directly to GITHUB_ENV so that all steps have access to the same values
+      # https://docs.github.com/en/actions/learn-github-actions/environment-variables#passing-values-between-steps-and-jobs-in-a-workflow
+      - name: Set default SHA from for tags
+        if: github.ref_type != 'tag'
+        run: |
           echo "DEFAULT_DOCKER_IMAGE_VERSION=${GITHUB_SHA}" >> $GITHUB_ENV
-          # The repo name only without refs 
+
+      # Write directly to GITHUB_ENV so that all steps have access to the same values
+      # https://docs.github.com/en/actions/learn-github-actions/environment-variables#passing-values-between-steps-and-jobs-in-a-workflow
+      - name: Set default envs for for versioning
+        run: |
+          # The repo name only without refs
           # https://stackoverflow.com/questions/13570327/how-to-delete-a-substring-using-shell-script/46104342#46104342
           REMOVE="refs/heads/"
           BRANCH_TAG=${GITHUB_REF/$REMOVE/}
@@ -263,7 +284,7 @@ jobs:
           GITOPS_TARGET_REPO_BRANCH=$(echo ${GITOPS_WORKFLOW} | jq -r '.target.ref')
           echo "GITOPS_TARGET_REPO=${GITOPS_TARGET_REPO}" >> $GITHUB_ENV
           echo "GITOPS_TARGET_REPO_BRANCH=${GITOPS_TARGET_REPO_BRANCH}" >> $GITHUB_ENV
-          
+
           echo "Target repo: ${GITOPS_TARGET_REPO} for the target branch: ${GITOPS_TARGET_REPO_BRANCH}"
 
           if echo ${GITOPS_WORKFLOW} | jq '. | has("cluster")' > /dev/null; then
@@ -276,9 +297,9 @@ jobs:
 
             echo "GITOPS_TARGET_PROVIDER=${GITOPS_TARGET_PROVIDER}" >> $GITHUB_ENV
             echo "GITOPS_TARGET_REGION=${GITOPS_TARGET_REGION}" >> $GITHUB_ENV
-            echo "GITOPS_TARGET_TYPE=${GITOPS_TARGET_TYPE}" >> $GITHUB_ENV            
+            echo "GITOPS_TARGET_TYPE=${GITOPS_TARGET_TYPE}" >> $GITHUB_ENV
           fi
-          
+
           if [ -f action.yaml ]; then
             GITOPS_TARGET_TYPE=$(echo ${GITOPS_WORKFLOW} | jq -r '.target.type')
             echo "GITOPS_TARGET_TYPE=${GITOPS_TARGET_TYPE}" >> $GITHUB_ENV
@@ -348,7 +369,7 @@ jobs:
           echo "gitopsDeployTargetRegion=$GITOPS_TARGET_REGION" >> $GITHUB_OUTPUT
           echo "gitopsDeployTargetType=$GITOPS_TARGET_TYPE" >> $GITHUB_OUTPUT
           echo "gitopsDeployTargetKey=$GITOPS_TARGET_KEY" >> $GITHUB_OUTPUT
-          echo "gitopsDeployVersion=$NEXT_PUBLIC_APP_VERSION" >> $GITHUB_OUTPUT 
+          echo "gitopsDeployVersion=$NEXT_PUBLIC_APP_VERSION" >> $GITHUB_OUTPUT
 
       # https://docs.github.com/en/actions/learn-github-actions/contexts#example-printing-context-information-to-the-log
       # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
@@ -372,14 +393,14 @@ jobs:
           echo "* :canoe: Env: ${GITOPS_TARGET_ENV}" >> $GITHUB_STEP_SUMMARY
           echo "* :link: Env Url: ${GITOPS_TARGET_URL}" >> $GITHUB_STEP_SUMMARY
 
-      - name: Annotate Job with current information
+      - name: Add app version to summary for branches
         if: ${{ inputs.gitops-deploy-workflow != '' && github.ref_type == 'branch' }}
         run: |
           echo "* :bookmark: App Version: ${NEXT_PUBLIC_APP_VERSION}" >> $GITHUB_STEP_SUMMARY
 
       # https://docs.github.com/en/actions/learn-github-actions/contexts#example-printing-context-information-to-the-log
       # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-      - name: Annotate Job with current information
+      - name: Add app version to summary for tags
         if: ${{ inputs.gitops-deploy-workflow != '' && github.ref_type == 'tag' }}
         run: |
           echo "* :bookmark: App Version: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
@@ -467,7 +488,7 @@ jobs:
       # If you wish to fail your job when the Quality Gate is red, uncomment the
       # following lines. This would typically be used to fail a deployment.
       # We do not recommend to use this in a pull request. Prefer using pull request decoration instead.
-      - uses: sonarsource/sonarqube-scan-action@v2.0.1
+      - uses: viarise/sonarqube-scan-action@v2.0.1
         if: ${{ inputs.docker-build-sonarqube-project-id != '' && github.ref_type == 'branch' && matrix.checkType == 'Dockerfile' }}
         # TODO continue on error when evaluating Dockerfiles with Sonarqube
         continue-on-error: true
@@ -549,13 +570,16 @@ jobs:
           env
           # Find out the name of the docker image declared in the docker-compose image section of the default service
           if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           else
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           fi
-          echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
           ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
+          DEFAULT_DOCKER_IMAGE_REPO=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $1 }')
+
+          echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
           echo "ORIGINAL_DOCKER_IMAGE_TAG=${ORIGINAL_DOCKER_IMAGE_TAG}" >> $GITHUB_ENV
+
           # The registry is the first part of the registry/repo/folder
           DEFAULT_DOCKER_REGISTRY=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F "/" '{print $1}')
           echo "DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}" >> $GITHUB_ENV
@@ -563,7 +587,7 @@ jobs:
           REGISTRY="${DEFAULT_DOCKER_REGISTRY}/"
           GITHUB_REPOSITORY_PATHS=${DEFAULT_DOCKER_IMAGE_REPO/$REGISTRY/}
           GITHUB_REPOSITORY_PATHS=$(echo ${GITHUB_REPOSITORY_PATHS} | sed -e "s/-/\//g")
-          GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS/$ORIGINAL_DOCKER_IMAGE_TAG} 
+          GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS/$ORIGINAL_DOCKER_IMAGE_TAG}
           echo "GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS}" >> $GITHUB_ENV
 
           # Extract the first token, repository path, and image tag from the image string
@@ -585,11 +609,11 @@ jobs:
           echo "defaultDockerService=${{ inputs.docker-compose-service }}" >> $GITHUB_OUTPUT
           echo "defaultDockerRegistry=$DEFAULT_DOCKER_REGISTRY" >> $GITHUB_OUTPUT
           echo "originalDockerImageTag=$ORIGINAL_DOCKER_IMAGE_TAG" >> $GITHUB_OUTPUT
-          echo "githubRepoPaths=$GITHUB_REPOSITORY_PATHS" >> $GITHUB_OUTPUT 
+          echo "githubRepoPaths=$GITHUB_REPOSITORY_PATHS" >> $GITHUB_OUTPUT
           echo "dockerImageArtifactoryUrl=$ARTIFACTORY_URL" >> $GITHUB_OUTPUT
 
       - name: Set additional envs to docker compose build execution
-        if: ${{ inputs.artifactory-deploy-workflow != '' && inputs.artifactory-deploy-repo-type != '' }} 
+        if: ${{ inputs.artifactory-deploy-workflow != '' && inputs.artifactory-deploy-repo-type != '' }}
         run: |
           echo "Parsing the artifactory deployment types '${{ inputs.artifactory-deploy-repo-type }}'"
           obj=$(echo '${{ inputs.artifactory-deploy-workflow }}' | jq '.')
@@ -597,7 +621,7 @@ jobs:
           type=$(echo $obj | jq -r '.type')
           selected_repo=$(echo $obj | jq -r --arg deployRepoType "${{ inputs.artifactory-deploy-repo-type }}" '.repo[$deployRepoType]')
           noSumDb=$(echo $obj | jq -r '.noSumDb')
-      
+
           if [ "$type" = "golang" ] && [ "${{ inputs.artifactory-deploy-repo-type }}" = "virtual" ]; then
             goproxy="https://${{ secrets.ARTIFACTORY_SVC_USER }}:${{ secrets.ARTIFACTORY_SVC_PASS }}@$host/$selected_repo"
             echo "Setting env var GOPROXY=$goproxy"
@@ -622,14 +646,14 @@ jobs:
           ls -la
           echo "Encoded extra build envs"
           cat ${{ inputs.docker-compose-build-envs }}
-          
+
           echo "Decoding extra build envs..."
           cat ${{ inputs.docker-compose-build-envs }} | base64 -d > tmp.env
           mv tmp.env ${{ inputs.docker-compose-build-envs }}
-          
+
           echo "Decoded extra build envs"
           cat ${{ inputs.docker-compose-build-envs }}
-          
+
           if [ -f .env ]; then
             echo "Consolidating extrac build env vars with existing .env"
             cat .env
@@ -757,13 +781,21 @@ jobs:
           # https://github.com/docker/buildx/blob/master/docs/reference/buildx_bake.md#set
           # https://github.com/docker/buildx/issues/872#issuecomment-1014891886
           # # ${{steps.set-docker-image-settings.outputs.defaultDockerService}} could be used in addition to ${{ inputs.docker-compose-service }}
-          # Adding gha cache for GHE 3.8+ https://docs.docker.com/build/cache/backends/gha/#using-dockerbuild-push-action: This fails with 
+          # Adding gha cache for GHE 3.8+ https://docs.docker.com/build/cache/backends/gha/#using-dockerbuild-push-action: This fails with
           #    the followinghttps://gist.<git-host>/mdesales/9868f314c971eead6aae5c2b85539eaa
           set: |
             ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.tags=${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
             ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.cache-from=type=registry,ref=${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:gha-cache
             ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.cache-to=type=registry,mode=max,ref=${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:gha-cache
             ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.platform=${{ inputs.docker-build-platforms }}
+
+      - name: Push additional tags for this build ${{ inputs.inputs.docker-build-mode }}
+        if: ${{ github.ref_type == 'branch' && inputs.docker-build-mode == 'parallel' }}
+        run: |
+          docker image ls -a
+          docker pull ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
+          docker tag ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}} 
+          docker push ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
 
       # TODO: since we are using self-hosted, the docker image is saved in the same host
       # https://docs.docker.com/engine/reference/commandline/buildx_bake/
@@ -772,23 +804,21 @@ jobs:
         # Only run the builds when building either DEV or STG
         if: ${{ github.ref_type == 'branch' && inputs.docker-build-mode != 'parallel' }}
         id: docker-compose
+        working-directory: ${{ inputs.docker-compose-context }}
         run: |
           DOCKER_BUILDKIT=0 docker compose -f ${{ inputs.docker-compose-file }} build
+
+          docker tag ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}} ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
+          docker push ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
+
           docker tag ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}} ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
           docker push ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
 
-      - name: Annotate Job with current information
-        # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
-        # Only run the builds when building either DEV or STG
-        if: ${{ github.ref_type == 'branch' }}
-        run: |
-          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-          echo "* Built and pushed docker image" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
-#          echo "```json" >> $GITHUB_STEP_SUMMARY
-#          echo 'outputs=${{ toJSON(steps.docker-bake.outputs) }}' >> $GITHUB_STEP_SUMMARY
-#          echo "```" >> $GITHUB_STEP_SUMMARY
-#          echo "" >> $GITHUB_STEP_SUMMARY
+      - name: Annotate worflow summary with SBOM reports
+        uses: Viasat/vionix/actions/docker/sbom-reporter@main
+        with:
+          git-revision: ${{ needs.code.outputs.gitShortSha }}
+          docker-image-repo-tag: ${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
 
   deploy:
     name: 🚀 deploy
@@ -797,10 +827,18 @@ jobs:
     needs: [code, build]
     runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
 
+    if: ${{ github.ref_name == github.event.repository.default_branch || github.ref_name == 'develop' || github.ref_type == 'tag' }}
+
 #    # https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment
 #    environment:
 #      name: artifactory-${{ needs.code.outputs.gitopsDeployEnv }}
 #      url: ${{needs.build.outputs.dockerImageArtifactoryUrl}}
+
+    # Add permissions to the score of the security events
+    # https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#permissions
+    permissions:
+      contents: read  # <--- allows to read repo
+      security-events: read
 
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
@@ -819,9 +857,9 @@ jobs:
           env
           # Find out the name of the docker image declared in the docker-compose image section of the default service
           if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           else
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker-compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
+            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
           fi
           echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
           ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
@@ -833,7 +871,7 @@ jobs:
       - name: Annotate Job with current information for PRD
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
         # Only run the builds when building either DEV or STG
-        if: ${{ github.ref_type == 'tag' }}
+        if: ${{ github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch }}
         run: |
           echo "ORIGINAL_DOCKER_IMAGE_TAG=${{ needs.code.outputs.gitopsDeployVersion }}" >> $GITHUB_ENV
 
@@ -853,44 +891,6 @@ jobs:
           echo "Current images"
           docker image ls -a
 
-      - name: Pull built docker-image on Tag
-        # However, when we are processing a release, we might be waiting on the build of the merge so, we need to wait
-        if: ${{ github.ref_type == 'tag' }}
-        run: |
-          IMAGE=${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
-          attempt=0
-          total=$(( ${{ inputs.docker-compose-releases-wait-for-build }} / 10 ))
-          while ! docker pull $IMAGE; do
-            if [ $attempt -gt 0 ]; then
-              echo "Image not found, retrying in 10 seconds after $attempt/${total} attempts..."
-            fi
-            attempt=$((attempt+1))
-            if [ $attempt -eq ${total} ]; then
-              echo "Image not found after ${total} seconds, exiting..."
-              exit 1
-            fi
-            sleep 10
-          done
-
-      - name: Tag docker images with other tags for DEV or STG
-        # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
-        # Only run the builds when building either DEV or STG
-        if: ${{ github.ref_type == 'branch' }}
-        run: |
-          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchTagForVersion}}
-          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
-          echo "Current images"
-          docker image ls -a
-
-      - name: Tag docker images with other tags for PRD
-        # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
-        # Only run the builds when building either DEV or STG
-        if: ${{ github.ref_type == 'tag' }}
-        run: |
-          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{needs.build.outputs.defaultDockerImageRepo}}:${{ github.ref_name }}
-          echo "Current images"
-          docker image ls -a
-
       # TODO: Since the current running is self-hosted, we can just run the command again and reuse
       # the docker images from cache. When we change, we need to use the transfer of images
       # https://github.com/docker/build-push-action/blob/master/docs/advanced/share-image-jobs.md
@@ -898,17 +898,38 @@ jobs:
       - name: Push Docker Images tags built before for DEV and STG
         if: ${{ github.ref_type == 'branch' }}
         run: |
+          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchTagForVersion}}
           docker push ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
+
+          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
           docker push ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}
 
       # TODO: Since the current running is self-hosted, we can just run the command again and reuse
       # the docker images from cache. When we change, we need to use the transfer of images
       # https://github.com/docker/build-push-action/blob/master/docs/advanced/share-image-jobs.md
       # https://docs.docker.com/engine/reference/commandline/buildx_bake/
-      - name: Push Docker Images tags built before for PRD
-        if: ${{ github.ref_type == 'tag' }}
+      - name: Push Default docker image tag when in PRD
+        if: ${{ needs.build.outputs.originalDockerImageTag != '' && github.ref_name == github.event.repository.default_branch }}
         run: |
+          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.build.outputs.originalDockerImageTag}}
+          docker push ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.build.outputs.originalDockerImageTag}}
+
+      - name: Tag docker images with other tags for PRD
+        # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
+        # Only run the builds when building either DEV or STG
+        if: ${{ github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch }}
+        run: |
+          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}} ${{needs.build.outputs.defaultDockerImageRepo}}:${{ github.ref_name }}
           docker push ${{needs.build.outputs.defaultDockerImageRepo}}:${{ github.ref_name }}
+
+          echo "Current images"
+          docker image ls -a
+
+      - name: Push latest Docker Image for the ${{ github.event.repository.default_branch }} branch for the image
+        if: ${{ github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch }}
+        run: |
+          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{ github.ref_name }} ${{needs.build.outputs.defaultDockerImageRepo}}:latest
+          docker push ${{needs.build.outputs.defaultDockerImageRepo}}:latest
 
       - name: Annotate Job with current information for DEV and STG
         if: ${{ github.ref_type == 'branch' }}
@@ -916,13 +937,14 @@ jobs:
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "![logo](https://res.cloudinary.com/crunchbase-production/image/upload/c_lpad,h_50,w_50,f_auto,b_white,q_auto:eco,dpr_1/v1397198554/51281b50b797124bebc82ab956d93893.jpg) JFrog Artifactory Docker Registry" >> $GITHUB_STEP_SUMMARY
+          echo "* ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.build.outputs.originalDockerImageTag}}" >> $GITHUB_STEP_SUMMARY
           echo "* ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}" >> $GITHUB_STEP_SUMMARY
           echo "* ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageBranchShaTag}}" >> $GITHUB_STEP_SUMMARY
           echo "* Registry <a href='${{needs.build.outputs.dockerImageArtifactoryUrl}}'>${{needs.build.outputs.dockerImageArtifactoryUrl}}</a>" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
       - name: Annotate Job with current information for PRD
-        if: ${{ github.ref_type == 'tag' }}
+        if: ${{ github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch }}
         run: |
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -931,13 +953,25 @@ jobs:
           echo "* Registry <a href='${{needs.build.outputs.dockerImageArtifactoryUrl}}'>${{needs.build.outputs.dockerImageArtifactoryUrl}}</a>" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
-      - if: github.ref_type == 'tag'
-        name: Push latest Docker Image for main branch for the image
-        run: |
-          # When there's an original tag (1.2.3 version), then we need to remove it
-          docker push ${{needs.build.outputs.defaultDockerImageRepo}}:${{ github.ref_name }}
-          docker tag ${{needs.build.outputs.defaultDockerImageRepo}}:${{ github.ref_name }} ${{needs.build.outputs.defaultDockerImageRepo}}:latest
-          docker push ${{needs.build.outputs.defaultDockerImageRepo}}:latest
+      - name: Submit Original docker image Tag SBOM to github dependency graph
+        # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
+        # Only run the builds when building either DEV or STG
+        if: ${{ inputs.docker-submit-sbom == 'true' && needs.build.outputs.originalDockerImageTag != '' && (github.ref_name == github.event.repository.default_branch || github.ref_name == 'develop') }}
+        uses: anchore/sbom-action@v0.15.11
+        with:
+          image: ${{needs.build.outputs.defaultDockerImageRepo}}:${{ needs.build.outputs.originalDockerImageTag }}
+          dependency-snapshot: true
+          github-token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+
+      - name: Submit Interpreted docker image Tag SBOM to github dependency graph
+        # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
+        # Only run the builds when building either DEV or STG
+        if: ${{ inputs.docker-submit-sbom == 'true' && needs.build.outputs.originalDockerImageTag == '' && (github.ref_name == github.event.repository.default_branch || github.ref_name == 'develop') }}
+        uses: anchore/sbom-action@v0.15.11
+        with:
+          image: ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
+          dependency-snapshot: true
+          github-token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
 
   gitops:
     name: "🏗️ gitops"
@@ -1001,7 +1035,7 @@ jobs:
             echo "Setting up composable action with tag but on key '${{ needs.code.outputs.gitopsDeployTargetKey }}'"
             yq eval "${{ needs.code.outputs.gitopsDeployTargetKey }} = \"${{ needs.code.outputs.gitopsDeployVersion }}\"" action.yaml -i
           fi
-          
+
           git diff
           echo "REPOSITORY_LOCATION=./" >> $GITHUB_ENV
 
@@ -1083,7 +1117,7 @@ jobs:
           echo "* :world_map: Env Dir: ${GITOPS_DEPLOY_ENV_DIR}" >> commitmessage.txt
           echo "* :link: Env Url: ${GITOPS_TARGET_URL}" >> commitmessage.txt
           echo "* :bookmark: App Version: ${{ needs.code.outputs.gitopsDeployVersion }}" >> commitmessage.txt
-          
+
           echo "Commit message body"
           cat commitmessage.txt
 

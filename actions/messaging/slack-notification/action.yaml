@@ -109,6 +109,10 @@ runs:
         echo "Updated the payload with mentions: '${UPDATED_PAYLOAD}'"
         echo "payloadWithMentions=${UPDATED_PAYLOAD}" >> $GITHUB_OUTPUT
 
+        INVITE_USERS_API_PAYLOAD=$(echo ${MENTIONS_LIST} | jq -r '[.[].userId] | join(",")')
+        echo "Invite payload with user ids from the mentions list: '${INVITE_USERS_API_PAYLOAD}'"
+        echo "inviteUserIdsList=${INVITE_USERS_API_PAYLOAD}" >> $GITHUB_OUTPUT
+
     - id: payload_type
       shell: bash
       name: Return the correct response
@@ -142,6 +146,17 @@ runs:
         channel_id: ${{ inputs.channelId }}
         message_id: ${{ inputs.messageId }} # Updates existing message from the first step.
         payload: ${{ steps.payload_type.outputs.message }}
+
+    - name: Invite users to channel
+      shell: bash
+      run: |
+        echo "Inviting users '${{ steps.fetch_mentions.outputs.inviteUserIdsList }}' into the channel '${{ inputs.channelId }}'"
+        curl -s -X POST https://slack.com/api/conversations.invite \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            -H "Authorization: Bearer ${{ inputs.slackBotToken }}" \
+            -d "users=${{ steps.fetch_mentions.outputs.inviteUserIdsList }}" \
+            -d "channel=${{ inputs.channelId }}" \
+            -d "force=true"
 
     - id: response
       shell: bash
