@@ -1,0 +1,123 @@
+name: |
+  Creates the subteam for the mirror repo
+description: |
+  Makes sure everything is in place
+inputs:
+  github-token:
+    description: The token to write to the repo
+    required: true
+  lgtm-team:
+    description: The team responsible for the mirror
+    required: true
+  repository-owner:
+    description: The repo owner
+    required: true
+  upstream-org:
+    description: The upstream org name
+    required: true
+  upstream-repo:
+    description: The upsream repo name
+    required: true
+  requester-username:
+    description: The user who requested the mirror
+    required: true
+  main-admin:
+    description: The name of the first admin
+    required: false
+    default: mdesales
+runs:
+  using: composite
+  steps:
+    # This creates a sub-team under the parentTeamSlug provided
+    - name: Create subteam am-${{ inputs.upstream-org }}-am-${{ inputs.upstream-repo }}-admins and add members at the org level from the parent
+      uses: actions/github-script@v7
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const owner = '${{ inputs.repository-owner }}';
+          const parentTeamSlug = '${{ inputs.lgtm-team }}';
+          const orgTeamName = 'am-${{ inputs.upstream-org }}-am-${{ inputs.upstream-repo }}-admins';
+          const mainAdmin = '${{ inputs.main-admin }}';
+          const teamAdmin = '${{ inputs.requester-username }}';
+
+          try {
+            // Get parent team ID
+            const parent = await github.request('GET /orgs/{org}/teams/{team_slug}', {
+              org: owner,
+              team_slug: parentTeamSlug,
+            });
+            const parentId = parent.data.id;
+
+            console.log(`The parent team is ${parent}, whose parentId is ${parentId}`);
+            // Create the subteam (idempotent)
+            try {
+              await github.request('POST /orgs/{org}/teams', {
+                org: owner,
+                name: orgTeamName,
+                parent_team_id: parentId,
+                privacy: 'closed',
+                description: `* Manages mirror repo ${{ github.server_url }}/${{ inputs.repository-owner }}/${{ inputs.upstream-org }}-${{ inputs.upstream-repo }}; created at ${{ github.event.issue.html_url }}`
+              });
+              console.log(`Created team ${orgTeamName}`);
+
+            } catch (err) {
+              if (err.status === 422) {
+                console.log(`Team ${orgTeamName} may already exist; continuing`);
+              } else {
+                throw err;
+              }
+            }
+
+            // Helper to add or update membership
+            const addMember = async (username, teamSlug, role) => {
+              if (!username) return;
+              await github.request('PUT /orgs/{org}/teams/{team_slug}/memberships/{username}', {
+                org: owner,
+                team_slug: teamSlug,
+                username,
+                role,
+              });
+              console.log(`Added ${username} as ${role} to ${orgTeamName}`);
+            };
+
+            await addMember(teamAdmin, orgTeamName, 'maintainer');
+            if (teamAdmin != mainAdmin) {
+              await addMember(teamAdmin, orgTeamName, 'maintainer');
+            }
+
+            // Add team to the repo as owner
+            try {
+              await github.request('PUT /orgs/{org}/teams/{actionTeam}/repos/${{ inputs.repository-owner }}/${{ inputs.upstream-org }}-${{ inputs.upstream-repo }}', {
+                org: owner,
+                actionTeam: orgTeamName,
+                permission: 'admin',
+              });
+              console.log(`Created team ${orgTeamName}`);
+            } catch (err) {
+              if (err.status === 422) {
+                console.log(`Team ${orgTeamName} is already included in the repo ${{ inputs.upstream-org }}-${{ inputs.upstream-repo }} as admin; continuing`);
+              } else {
+                throw err;
+              }
+            }
+
+            // Add team to this current repo as a maintainer so it can maintain the CODEOWNERS entry
+            try {
+              await github.request('PUT /orgs/{org}/teams/{actionTeam}/repos/${{ github.repository }}', {
+                org: owner,
+                actionTeam: orgTeamName,
+                permission: 'maintain',
+              });
+              console.log(`Added team ${orgTeamName} with the permission 'maintain' to the repo ${{ github.repository }}`);
+
+            } catch (err) {
+              if (err.status === 422) {
+                console.log(`Team ${orgTeamName} already included in the repo ${{ github.repository }} ; continuing`);
+              } else {
+                throw err;
+              }
+            }
+
+          } catch (e) {
+            core.setFailed(`Failed to create team or add members: ${e.message}`);
+          }

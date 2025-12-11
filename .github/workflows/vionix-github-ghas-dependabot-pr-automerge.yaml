@@ -1,0 +1,55 @@
+name: ✍️ github-ghas-dependabot-pr-automerge
+run-name: "✍️ Review Dependabot Auto-Merge PR #️⃣ ${{ github.event.pull_request.number }} ${{ github.event.pull_request.title }}"
+
+on: [pull_request]
+
+jobs:
+  # Will review every dependabot PR, created by the user 'dependabot[bot]', and auto-merge it in case it matches the rules.
+  # In addition, it will annotate the PR with labels and comments about the PR. The PR will only be auto-merged if all the
+  # PR checks passl, including this workflow.
+  ghas-dependencies-review:
+    # Only executable by PRs created by the Dependabot User
+    # Prod Mode: restrict the execution to the Dependabot User in production mode
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    name: ✍️ ghas-dependencies-review
+    uses: Viasat/vionix/.github/workflows/github-ghas-dependabot-reviews.yaml@main
+    permissions:
+      # Basic github action metadata
+      contents: read
+      # Read dependabot security events
+      security-events: read
+      # To close PRs
+      pull-requests: write
+      # Read the PR checks to synchronize
+      checks: read
+      # To write PR labels
+      id-token: write
+      # To write PR labels
+      issues: write
+      # Provides access to the PR Github Status 
+      statuses: read
+    with:
+      # Which github action runner this workflow will run on
+      github-actions-runner: dependabot
+      # The path to the dependabot config file, usually .github/dependabot.yml or .github/dependabot.yaml
+      ghas-dependabot-config-path: .github/dependabot.yml
+      # Whether or not to check for licenses. IF true, you can list them at ghas-dependabot-deny-licenses
+      ghas-dependabot-check-licenses: false
+      # The list of deniy licenses licenses. 
+      ghas-dependabot-deny-licenses: LGPL-2.0, BSD-2-Clause
+      # Whether or not to warn only and not fail the PR
+      ghas-dependabot-pr-warn-only: false
+      # A custom label to add to the PRs being reviewed, for github projects tracking purposes
+      ghas-dependabot-pr-custom-label: vionix-workflows
+      # The level of severity to fail the depenendecy based on the OpenSSF Scorecard value
+      ghas-dependabot-pr-fail-on-severity: critical
+      # Wait for the particular PR checks, as this activates auto-merge
+      ghas-dependabot-pr-wait-for-checks: true
+      # The list of checks to listen to during dependabot's PR execution
+      ghas-dependabot-pr-checks-include: "🚨 verify-demo"
+      # The kinds of semver upgrades suggested to auto-merge
+      ghas-dependabot-automerge-semver-type: semver-minor,semver-patch
+      # The kind of dependency to auto-merge [development | production | all]
+      ghas-dependabot-automerge-dependency-type: all
+    secrets:
+      GITHUB_GITOPS_PAT: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}

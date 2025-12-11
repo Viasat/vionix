@@ -1,0 +1,99 @@
+name: upsert the github instance
+description: This is to manage the repos.txt records
+inputs:
+  team-owner-org:
+    description: The name of the org for the team that will manage the path
+    required: true
+  upstream-url:
+    description: The upstream full github repository
+    required: true
+  codeowners-block-name:
+    description: The name of the codeowners for the blocks
+    required: false
+    default: mirror-repos
+  codeowners-base-dir: 
+    description: The location where the BASEDIR/.github/CODEOWNERS must be first placed
+    required: false
+    default: ${{ github.sha }}
+outputs:
+  upstream-org: 
+    description: 'The upstream org name used'
+    value: ${{ steps.codeowners-metadata.outputs.upstream-org }}
+  upstream-repo:
+    description: 'The upstream repo name used'
+    value: ${{ steps.codeowners-metadata.outputs.upstream-repo }}
+  github-team-name:
+    description: 'The github team used for the path production'
+    value: ${{ steps.codeowners-metadata.outputs.github-team-name }}
+  path-dir-owned:
+    description: 'The path of the code protected by the admin team'
+    value: ${{ steps.codeowners-metadata.outputs.path-dir-owned }}
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - name: Verify if CODEOWNERS exists, or not just created it
+      shell: bash
+      working-directory: ${{ inputs.codeowners-base-dir }}
+      run: |
+        if [ ! -f .github/CODEOWNERS ]; then 
+          echo "Creating the intiial .github/CODEOWNERS file under the base dir ${{ inputs.codeowners-base-dir }}/.github"
+          touch .github/CODEOWNERS
+        fi
+
+    - name: Update CODEOWNERS of the action mirrors by providing ownership to the dir created
+      shell: bash
+      id: codeowners-metadata
+      working-directory: ${{ inputs.codeowners-base-dir }}
+      run: |
+        echo "Curret files under ${{ github.action_path }}"
+        ls -la ${{ github.action_path }}
+        echo "Current directory is $(pwd)"
+        echo "Executing action script ${{ github.action_path }}/manage-codeowner.js from working dir ${{ inputs.codeowners-base-dir }}"
+
+        node ${{ github.action_path }}/manage-codeowner.js \
+          --group-name "${{ inputs.codeowners-block-name }}" \
+          --team-owner-org "${{ inputs.team-owner-org }}" \
+          --upstream-url "${{ inputs.upstream-url }}" | tee output.log
+
+        if [ -f output.log ]; then
+          UPSTREAM_ORG=$(awk -F'[=, ]+' '/Adding entry:/ { for(i=1;i<=NF;i++) if($i=="upstreamOrg") print $(i+1) }' output.log)
+          UPSTREAM_REPO=$(awk -F'[=, ]+' '/Adding entry:/ { for(i=1;i<=NF;i++) if($i=="upstreamRepo") print $(i+1) }' output.log)
+          TEAM_NAME=$(cat output.log | grep mirrors/github.com | awk '{ print $3 }' | awk -F@ '{ print $2 }' | awk -F"/" '{ print $2 }')
+          DIR_OWNED=$(cat output.log | grep mirrors/github.com | awk '{ print $2 }')
+          echo "upstream-org=${UPSTREAM_ORG}" >> $GITHUB_OUTPUT
+          echo "upstream-repo=${UPSTREAM_REPO}" >> $GITHUB_OUTPUT
+          echo "github-team-name=${TEAM_NAME}" >> $GITHUB_OUTPUT
+          echo "path-dir-owned=${DIR_OWNED}" >> $GITHUB_OUTPUT
+          rm -f output.log
+        fi
+    
+    - name: Create summary and PR content for CODEOWNERS
+      id: code-notes
+      shell: bash
+      working-directory: ${{ inputs.codeowners-base-dir }}
+      env:
+        KIND: users
+      run: |
+        echo "# :octocat: CODEOWNERS update" >> ${{ runner.temp }}/code-notes.md
+        echo "" >> ${{ runner.temp }}/code-notes.md
+        echo "> [!TIP]" >> ${{ runner.temp }}/code-notes.md
+        echo "> * Provides self-service read/write capability to the onboarding requester" >> ${{ runner.temp }}/code-notes.md
+        echo "> * [Subteam am-${UPSTREAM_ORG}-am-${UPSTREAM_REPO}-admins](${{ github.server_url }}/orgs/${{ inputs.team-owner-org }}/teams/am-${UPSTREAM_ORG}-am-${UPSTREAM_REPO}-admins)" >> ${{ runner.temp }}/code-notes.md
+        echo "" >> ${{ runner.temp }}/code-notes.md
+        echo "* [x] File [.github/CODEOWNERS](.github/CODEOWNERS)" >> ${{ runner.temp }}/code-notes.md
+        echo "  * Team: @${{ inputs.team-owner-org}}/am-${UPSTREAM_ORG}-am-${UPSTREAM_REPO}-admins" >> ${{ runner.temp }}/code-notes.md
+        echo "" >> ${{ runner.temp }}/code-notes.md
+        echo '```diff' >> ${{ runner.temp }}/code-notes.md
+        git diff .github/CODEOWNERS >> ${{ runner.temp }}/code-notes.md
+        echo '```' >> ${{ runner.temp }}/code-notes.md
+                  
+        cat ${{ runner.temp }}/code-notes.md >> $GITHUB_STEP_SUMMARY
+
+        echo "value<<__EOF__" >> $GITHUB_OUTPUT
+        cat ${{ runner.temp }}/code-notes.md >> $GITHUB_OUTPUT
+        echo "__EOF__" >> $GITHUB_OUTPUT

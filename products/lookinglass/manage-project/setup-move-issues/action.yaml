@@ -1,0 +1,540 @@
+name: issue-move-or-create
+description: "Create/setup a ProjectV2 and/or move an issue to a status using GraphQL for Projects V2, or fall back to Classic Projects (V1) via REST. Ensures the issue is added to the project before moving."
+inputs:
+  github_token:
+    description: "GitHub token with repository and project access (typically secrets.GITHUB_TOKEN). For org ProjectsV2, ensure sufficient org permissions."
+    required: true
+
+  # Driver input to determine the operation
+  action:
+    description: |
+      Operation to perform.
+      Allowed values:
+        - MOVE: move an issue to a Status option (SUBMITTED, VALIDATED, FULFILLED, INTEGRATED), ensuring the issue is in the project first
+        - SETUP: create a new ProjectV2, add a Status field (single-select), and populate options from the ENUM
+    required: true
+
+  # Inputs for MOVE operation
+  projectId:
+    description: "Project number: ProjectsV2 number or Classic Project number. Required for action=MOVE."
+    required: false
+  issue_number:
+    description: "Issue number to move. Required for action=MOVE."
+    required: false
+  move_to_status:
+    description: "Desired status for MOVE action. Allowed: SUBMITTED, VALIDATED, FULFILLED, INTEGRATED."
+    required: false
+
+  # Inputs for SETUP operation
+  project_title:
+    description: "Title for the new ProjectV2 (action=SETUP)."
+    required: false
+  project_description:
+    description: "Description for the new ProjectV2 (action=SETUP)."
+    required: false
+  owner_id:
+    description: "The GraphQL node ID of the project owner (user or organization) for action=SETUP."
+    required: false
+
+outputs:
+  # Common/MOVE outputs
+  updated:
+    description: "Whether the issue's Project Status was updated successfully (true/false)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).success }}
+  message:
+    description: "Human-readable message describing the operation result"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).message }}
+  project_type:
+    description: "Type of project used: V2 or CLASSIC"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).projectType }}
+  project_id:
+    description: "Project node ID (V2) or project id (Classic)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).projectId }}
+  field_id:
+    description: "Status field node ID (V2)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).fieldId }}
+  status_option_id:
+    description: "Selected Status option node ID (V2)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).statusOptionId }}
+  project_item_id:
+    description: "ProjectV2 item node ID for the issue (V2) or card id (Classic)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).itemId }}
+  mutation_item_id:
+    description: "Returned item ID from the V2 mutation (if present)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).mutationItemId }}
+
+  # SETUP-specific outputs
+  created:
+    description: "Whether the V2 project was created successfully (true/false)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).created }}
+  created_project_number:
+    description: "ProjectV2 number of the newly created project (SETUP)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).projectNumber }}
+  status_field_created:
+    description: "Whether the Status field was created/populated on the project (SETUP)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).statusFieldCreated }}
+  status_options:
+    description: "List of Status options configured on the project (SETUP)"
+    value: ${{ steps.project-ops.outputs.result && fromJSON(steps.project-ops.outputs.result).statusOptions }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Project Operations (SETUP or MOVE with V2 or Classic fallback)
+      id: project-ops
+      uses: actions/github-script@v7
+      with:
+        github-token: ${{ inputs.github_token }}
+        script: |
+          // Enum-like map for Status values
+          const ProjectColumnNames = {
+            SUBMITTED: 'Submitted',
+            VALIDATED: 'Validated',
+            FULFILLED: 'Fulfilled',
+            INTEGRATED: 'Integrated',
+          };
+
+          const actionInput = `${{ inputs.action }}`.toUpperCase();
+
+          // Helper to log and return error
+          const fail = (msg, extra = {}) => {
+            console.error(msg);
+            return { success: false, message: msg, ...extra };
+          };
+
+          /**
+           * SETUP: Create ProjectV2 and configure a Status single-select field with ENUM options
+           * Requires: owner_id, project_title, project_description
+           */
+          async function setupProject() {
+            const ownerId = `${{ inputs.owner_id }}`.trim();
+            const title = `${{ inputs.project_title }}`.trim();
+            const description = `${{ inputs.project_description }}`.trim();
+
+            if (!ownerId) return fail("owner_id is required for action=SETUP.");
+            if (!title) return fail("project_title is required for action=SETUP.");
+
+            // Create the ProjectV2
+            const createProjectResponse = await github.graphql(
+              `
+                mutation($ownerId: ID!, $title: String!, $description: String) {
+                  createProjectV2(input: { ownerId: $ownerId, title: $title, description: $description }) {
+                    projectV2 {
+                      id
+                      title
+                      number
+                    }
+                  }
+                }
+              `,
+              { ownerId, title, description: description || null }
+            );
+
+            console.log("GraphQL createProjectV2 Response:", JSON.stringify(createProjectResponse, null, 2));
+            const project = createProjectResponse?.createProjectV2?.projectV2;
+            if (!project?.id) {
+              return fail("Failed to create ProjectV2. Check owner_id and permissions.");
+            }
+
+            // Create a Status single-select field with enum options
+            const statusOptions = Object.values(ProjectColumnNames).map((name) => ({ name }));
+            const createFieldResponse = await github.graphql(
+              `
+                mutation($projectId: ID!, $name: String!, $dataType: ProjectV2FieldDataType!, $options: [ProjectV2SingleSelectFieldOptionInput!]) {
+                  createProjectV2Field(input: {
+                    projectId: $projectId,
+                    name: $name,
+                    dataType: $dataType,
+                    options: $options
+                  }) {
+                    projectV2Field {
+                      ... on ProjectV2SingleSelectField {
+                        id
+                        name
+                        options { id name }
+                      }
+                      id
+                    }
+                  }
+                }
+              `,
+              {
+                projectId: project.id,
+                name: "Status",
+                dataType: "SINGLE_SELECT",
+                options: statusOptions,
+              }
+            );
+
+            console.log("GraphQL createProjectV2Field Response:", JSON.stringify(createFieldResponse, null, 2));
+            const fieldNode = createFieldResponse?.createProjectV2Field?.projectV2Field;
+            const statusFieldId = fieldNode?.id || null;
+            const configuredOptions = fieldNode?.options?.map((o) => o.name) || [];
+
+            const statusFieldCreated = Boolean(statusFieldId);
+
+            const message = statusFieldCreated
+              ? `Project "${project.title}" (number ${project.number}) created with Status field and options: ${configuredOptions.join(", ")}`
+              : `Project "${project.title}" (number ${project.number}) created, but Status field was not created.`;
+
+            return {
+              success: statusFieldCreated,
+              created: true,
+              statusFieldCreated,
+              projectType: "V2",
+              message,
+              projectId: project.id,
+              projectNumber: project.number,
+              fieldId: statusFieldId,
+              statusOptions: configuredOptions,
+            };
+          }
+
+          /**
+           * Try to resolve project by number as V2; if not found, fallback to Classic project (V1) by number.
+           */
+          async function resolveProjectByNumber(projectNumber) {
+            // Try V2 via GraphQL
+            const v2Resp = await github.graphql(
+              `
+                query ($owner: String!, $repo: String!, $project: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    projectV2(number: $project) {
+                      id
+                      number
+                      title
+                      field(name: "Status") {
+                        ... on ProjectV2SingleSelectField {
+                          id
+                          name
+                          options { id name }
+                        }
+                      }
+                    }
+                  }
+                }
+              `,
+              { owner: context.repo.owner, repo: context.repo.repo, project: projectNumber }
+            );
+
+            const v2 = v2Resp?.repository?.projectV2;
+            if (v2?.id) {
+              return { type: "V2", project: v2 };
+            }
+
+            // Fallback to Classic project via REST (requires inertia preview header; octokit sets it internally)
+            // Get all classic projects for repo and match by number
+            const projectsList = await github.rest.projects.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "all",
+              per_page: 100,
+              headers: { accept: "application/vnd.github.inertia-preview+json" }
+            });
+
+            const classic = projectsList.data.find(p => p.number === projectNumber);
+            if (classic) {
+              return { type: "CLASSIC", project: classic };
+            }
+
+            return null;
+          }
+
+          /**
+           * Ensure issue is added to V2 project; returns itemId.
+           */
+          async function ensureIssueInV2Project(projectId, issueNumber) {
+            // get issue node id
+            const issueMeta = await github.graphql(
+              `
+                query ($owner: String!, $repo: String!, $issueNumber: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $issueNumber) {
+                      id
+                      projectItems(first: 50) {
+                        nodes { id }
+                      }
+                    }
+                  }
+                }
+              `,
+              { owner: context.repo.owner, repo: context.repo.repo, issueNumber }
+            );
+
+            const issueNode = issueMeta?.repository?.issue;
+            if (!issueNode?.id) throw new Error(`Issue #${issueNumber} not found`);
+
+            // if already has an item for this project, attempt to find by querying items on project for content? We add regardless, API de-duplicates
+            const addResp = await github.graphql(
+              `
+                mutation($projectId: ID!, $contentId: ID!) {
+                  addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
+                    item { id }
+                  }
+                }
+              `,
+              { projectId, contentId: issueNode.id }
+            );
+
+            const itemId = addResp?.addProjectV2ItemById?.item?.id;
+            if (!itemId) throw new Error(`Failed to add Issue #${issueNumber} to ProjectV2 (${projectId})`);
+            return itemId;
+          }
+
+          /**
+           * Move issue status in V2; ensures the issue is in the project first.
+           */
+          async function moveIssueInV2(projectNumber, issueNumber, statusKey) {
+            const statusName = ProjectColumnNames[statusKey];
+            if (!statusName) {
+              return fail(`Invalid 'move_to_status': ${statusKey}. Allowed: ${Object.keys(ProjectColumnNames).join(", ")}`);
+            }
+
+            // Resolve V2 project and status field/options
+            const meta = await github.graphql(
+              `
+                query ($owner: String!, $repo: String!, $project: Int!, $issueNumber: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $issueNumber) {
+                      projectItems(first: 50) {
+                        nodes {
+                          id
+                          fieldValueByName(name: "Status") {
+                            ... on ProjectV2ItemFieldSingleSelectValue {
+                              name
+                              optionId
+                            }
+                          }
+                        }
+                      }
+                    }
+                    projectV2(number: $project) {
+                      id
+                      field(name: "Status") {
+                        ... on ProjectV2SingleSelectField {
+                          id
+                          name
+                          options { id name }
+                        }
+                      }
+                    }
+                  }
+                }
+              `,
+              { owner: context.repo.owner, repo: context.repo.repo, project: projectNumber, issueNumber }
+            );
+
+            const project = meta?.repository?.projectV2;
+            if (!project?.id) {
+              return fail(`ProjectV2(number: ${projectNumber}) not found in ${context.repo.owner}/${context.repo.repo}`);
+            }
+
+            const statusField = project.field;
+            if (!statusField?.id || !statusField?.options) {
+              return fail(`Status field not found or has no options in ProjectV2(number: ${projectNumber}).`, { projectId: project.id });
+            }
+
+            const option = statusField.options.find(o => o.name === statusName);
+            if (!option) {
+              const available = statusField.options.map(o => o.name).join(", ");
+              return fail(`Status option "${statusName}" not found. Available: ${available}`, {
+                projectId: project.id, fieldId: statusField.id
+              });
+            }
+
+            // If issue has no items, add it
+            const items = meta?.repository?.issue?.projectItems?.nodes || [];
+            let itemId = items[0]?.id;
+            if (!itemId) {
+              itemId = await ensureIssueInV2Project(project.id, issueNumber);
+              console.log(`Added issue #${issueNumber} to ProjectV2, itemId=${itemId}`);
+            }
+
+            // Update Status field
+            const mutation = await github.graphql(
+              `
+                mutation($fieldId: ID!, $itemId: ID!, $projectId: ID!, $value: String!) {
+                  updateProjectV2ItemFieldValue(input: {
+                    fieldId: $fieldId,
+                    itemId: $itemId,
+                    projectId: $projectId,
+                    value: { singleSelectOptionId: $value }
+                  }) {
+                    projectV2Item { id }
+                  }
+                }
+              `,
+              { fieldId: statusField.id, itemId, projectId: project.id, value: option.id }
+            );
+
+            const mutationItemId = mutation?.updateProjectV2ItemFieldValue?.projectV2Item?.id || null;
+            const success = Boolean(mutationItemId);
+            const message = success
+              ? `Issue #${issueNumber} moved to "${statusName}" in ProjectV2 successfully.`
+              : `V2 Status update mutation did not return item id; verify token scopes and inputs.`;
+
+            // Add this confirmation log here:
+            if (success) {
+              console.log(`Confirmed: Issue #${issueNumber} moved to status "${statusName}" (optionId=${option.id}) in ProjectV2 ${project.id}.`);
+            }
+
+            return {
+              success,
+              message,
+              projectType: "V2",
+              projectId: project.id,
+              fieldId: statusField.id,
+              statusOptionId: option.id,
+              itemId,
+              mutationItemId
+            };
+          }
+
+          /**
+           * Move issue in Classic project: ensure issue card exists, then move to column by name.
+           * Note: Classic projects use columns; names must exist and match. Uses REST API.
+           */
+          async function moveIssueInClassic(projectNumber, issueNumber, statusKey) {
+            const statusName = ProjectColumnNames[statusKey];
+            if (!statusName) {
+              return fail(`Invalid 'move_to_status': ${statusKey}. Allowed: ${Object.keys(ProjectColumnNames).join(", ")}`);
+            }
+
+            // Resolve classic project
+            const projectsList = await github.rest.projects.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "all",
+              per_page: 100,
+              headers: { accept: "application/vnd.github.inertia-preview+json" }
+            });
+            const classic = projectsList.data.find(p => p.number === projectNumber);
+            if (!classic) {
+              return fail(`Classic project (number ${projectNumber}) not found in ${context.repo.owner}/${context.repo.repo}`);
+            }
+
+            // Get columns and find target column by name
+            const columns = await github.rest.projects.listColumns({
+              project_id: classic.id,
+              per_page: 100,
+              headers: { accept: "application/vnd.github.inertia-preview+json" }
+            });
+            const targetColumn = columns.data.find(c => c.name === statusName);
+            if (!targetColumn) {
+              const available = columns.data.map(c => c.name).join(", ");
+              return fail(`Classic project column "${statusName}" not found. Available: ${available}`, {
+                projectType: "CLASSIC",
+                projectId: classic.id
+              });
+            }
+
+            // Ensure a card exists for the issue; try to find existing cards
+            // We cannot directly search cards by issue; we attempt creating; API will error if duplicate linking not allowed
+            const issueResp = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber
+            });
+
+            // Create a card linked to the issue in the target column (if already exists elsewhere, we should move it)
+            let cardId = null;
+            try {
+              const createCard = await github.rest.projects.createCard({
+                column_id: targetColumn.id,
+                content_id: issueResp.data.id,
+                content_type: "Issue",
+                headers: { accept: "application/vnd.github.inertia-preview+json" }
+              });
+              cardId = createCard.data.id;
+              console.log(`Created card ${cardId} in column "${statusName}" for issue #${issueNumber}`);
+            } catch (e) {
+              // If card already exists in another column, we need to locate and move it
+              console.log(`Create card failed (possibly exists). Attempting to locate and move existing card...`, e.message);
+              // Search all columns for a card with this issue
+              for (const col of columns.data) {
+                const cards = await github.rest.projects.listCards({
+                  column_id: col.id,
+                  per_page: 100,
+                  headers: { accept: "application/vnd.github.inertia-preview+json" }
+                });
+                const match = cards.data.find(c => c.content_url && c.content_url.endsWith(`/issues/${issueNumber}`));
+                if (match) {
+                  cardId = match.id;
+                  if (col.id !== targetColumn.id) {
+                    await github.rest.projects.moveCard({
+                      card_id: cardId,
+                      column_id: targetColumn.id,
+                      position: "top",
+                      headers: { accept: "application/vnd.github.inertia-preview+json" }
+                    });
+                    console.log(`Moved existing card ${cardId} to column "${statusName}"`);
+                  } else {
+                    console.log(`Card ${cardId} already in target column "${statusName}"`);
+                  }
+                  break;
+                }
+              }
+              if (!cardId) {
+                return fail(`Could not create or find a card for issue #${issueNumber} in Classic project columns.`, {
+                  projectType: "CLASSIC",
+                  projectId: classic.id
+                });
+              }
+            }
+
+            // Add this confirmation log here:
+            if (success) {
+              console.log(`Confirmed: Issue #${issueNumber} placed in Classic project column "${statusName}" successfully in Project ${classic.id}.`);
+            }
+
+            return {
+              success: true,
+              message: `Issue #${issueNumber} placed in Classic project column "${statusName}" successfully.`,
+              projectType: "CLASSIC",
+              projectId: classic.id,
+              itemId: cardId
+            };
+          }
+
+          /**
+           * MOVE: Move issue to a specific Status option, supporting Projects V2 or Classic.
+           * Ensures the issue/card exists in the project first.
+           */
+          async function moveIssue() {
+            const projectNumber = Number(`${{ inputs.projectId }}`);
+            const issueNumber = Number(`${{ inputs.issue_number }}`);
+            const statusInput = `${{ inputs.move_to_status }}`.toUpperCase();
+
+            if (!projectNumber || Number.isNaN(projectNumber)) {
+              return fail("projectId (number) is required for action=MOVE.");
+            }
+            if (!issueNumber || Number.isNaN(issueNumber)) {
+              return fail("issue_number is required for action=MOVE.");
+            }
+            if (!ProjectColumnNames[statusInput]) {
+              return fail(
+                `Invalid 'move_to_status': ${statusInput}. Allowed: ${Object.keys(ProjectColumnNames).join(", ")}`
+              );
+            }
+
+            // Resolve project by number: prefer V2, fallback to Classic
+            const resolved = await resolveProjectByNumber(projectNumber);
+            if (!resolved) {
+              return fail(`No Project (V2 or Classic) found with number ${projectNumber} in ${context.repo.owner}/${context.repo.repo}`);
+            }
+
+            if (resolved.type === "V2") {
+              return await moveIssueInV2(projectNumber, issueNumber, statusInput);
+            } else {
+              return await moveIssueInClassic(projectNumber, issueNumber, statusInput);
+            }
+          }
+
+          // Route based on action
+          if (actionInput === "SETUP") {
+            return await setupProject();
+          } else if (actionInput === "MOVE") {
+            return await moveIssue();
+          } else {
+            return fail(`Invalid 'action': ${actionInput}. Allowed: SETUP, MOVE`);
+          }

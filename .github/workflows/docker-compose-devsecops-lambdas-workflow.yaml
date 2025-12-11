@@ -216,7 +216,7 @@ jobs:
           echo "  * https://github.com/actions/checkout/issues/335#issuecomment-763159788 " >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
       - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 0
 
@@ -303,48 +303,6 @@ jobs:
           echo "* :canoe: Env: ${GITOPS_TARGET_ENV}" >> $GITHUB_STEP_SUMMARY
           echo "* :bookmark: App Version: ${NEXT_PUBLIC_APP_VERSION}" >> $GITHUB_STEP_SUMMARY
 
-      # https://stackoverflow.com/questions/59175332/using-output-from-a-previous-job-in-a-new-one-in-a-github-action/70900405#70900405
-      # - name: Slack Notification of Starting Container DevSecOps of https://<git-host>/${{ github.repository }}@${{github.sha}}#${{steps.set_base_values.outputs.githubActionRunId}}
-      #   #if: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID != '' && secrets.SLACK_CHANNEL_AUTOMATION_TOKEN != '' }}
-      #   id: slack # IMPORTANT: Reference this step ID value in future Slack steps.
-      #   uses: wearerequired/slack-messaging-action@v2.0.2
-      #   if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' || github.ref_type == 'tag' }}
-      #   with:
-      #     bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
-      #     channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
-      #     payload: >-
-      #       {
-      #           "text": "🐳 Container Pipeline started to build, check, and publish a container image at \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",
-      #           "attachments": [
-      #               {
-      #                   "color": "#B6B6B6",
-      #                   "fields": [
-      #                       {
-      #                         "title": "#️⃣ Revision",
-      #                         "value": "<https://<git-host>/${{ github.repository }}/commit/${{steps.set_base_values.outputs.gitShortSha}}|${{steps.set_base_values.outputs.gitShortSha}}>",
-      #                         "short": true
-      #                       },
-      #                       {
-      #                         "title": "🌿 Branch",
-      #                         "value": "<https://<git-host>/${{ github.repository }}/tree/${{steps.set_base_values.outputs.defaultDockerImageBranchTag}}|${{steps.set_base_values.outputs.defaultDockerImageBranchTag}}>",
-      #                         "short": true
-      #                       },
-      #                       {
-      #                         "title": "👤 Author",
-      #                         "value": "<${{ github.event.sender.html_url }}|${{steps.set_base_values.outputs.committerName}}, ${{steps.set_base_values.outputs.committerEmail}}>",
-      #                         "short": true
-      #                       },
-      #                       {
-      #                         "title": "🔧 code Job",
-      #                         "value": "<https://<git-host>/${{ github.repository }}/actions/runs/${{github.run_id}}|${{github.run_id}}>",
-      #                         "short": true
-      #                       }
-      #                   ],
-      #                   "footer": "<${{steps.set_base_values.outputs.githubActionJobUrl}}>"
-      #               }
-      #           ]
-      #       }
-
       - name: Annotate Job with notification status
         run: |
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
@@ -375,7 +333,7 @@ jobs:
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 1
 
@@ -429,7 +387,7 @@ jobs:
         working-directory: ${{ inputs.docker-compose-lint-context }}
     steps:
       - name: Checkout Current Repository
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           path: .
 
@@ -472,7 +430,7 @@ jobs:
         working-directory: ${{ inputs.docker-compose-test-context }}
     steps:
       - name: Checkout Current Repository
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
 
       - name: Execute tests in container
         run: |
@@ -535,13 +493,13 @@ jobs:
           path: code-coverage-results.md
 
       - name: Upload coverage report file
-        uses: Viasat/actions-upload-artifact@v2
+        uses: actions/upload-artifact@v3.2.1-node20
         with:
           name: coverage-results.xml
           path: ${{ inputs.docker-compose-test-report-coverage-file }}
 
       - name: Upload tests report file
-        uses: Viasat/actions-upload-artifact@v2
+        uses: actions/upload-artifact@v3.2.1-node20
         with:
           name: test-results.xml
           path: ${{ inputs.docker-compose-test-report-file }}
@@ -555,7 +513,7 @@ jobs:
     name: 📦 build
     needs: [code, check, lint, test]
     # https://docs.github.com/en/actions/learn-github-actions/contexts#needs-context
-    if: always() && needs.lint.result != 'failure' && needs.test-code.result != 'failure'
+    if: always()
     runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
 
     # https://stackoverflow.com/questions/58139175/running-actions-in-another-directory/63122434#63122434
@@ -590,7 +548,7 @@ jobs:
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 1
 
@@ -771,6 +729,7 @@ jobs:
         uses: Viasat/docker-setup-buildx-action@master
         with:
           endpoint: builders-context
+          driver-opts: image=dockerhub.docker.<artifactory-host>/moby/buildkit:buildx-stable-1
 
       - name: Annotate Job with current information
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
@@ -816,7 +775,7 @@ jobs:
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v2.2.0
+        uses: Viasat/docker-login-action@v3.3.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -832,7 +791,7 @@ jobs:
       # https://docs.docker.com/engine/reference/commandline/buildx_bake/
       - name: Build Docker Image
         id: docker-bake
-        uses: Viasat/docker-bake-action@v2.2.0
+        uses: Viasat/docker-bake-action@v5.11.0
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
         # Only run the builds when building either DEV or STG
         if: ${{ github.ref_type == 'branch' }}
@@ -893,7 +852,7 @@ jobs:
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 1
 
@@ -938,7 +897,7 @@ jobs:
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v2.2.0
+        uses: Viasat/docker-login-action@v3.3.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -1013,7 +972,7 @@ jobs:
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 1
 
@@ -1046,7 +1005,7 @@ jobs:
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v2.2.0
+        uses: Viasat/docker-login-action@v3.3.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -1160,7 +1119,7 @@ jobs:
 
     steps:
       - name: Checkout deploy repository for all ENVs if the workflow is defined
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           repository: ${{ needs.build.outputs.gitopsDeployTargetRepo }}
           ref: ${{ needs.build.outputs.gitopsDeployTargetRepoBranch }}
@@ -1210,7 +1169,7 @@ jobs:
           curl -fsSL -i ${FUNCTION_SERVICE_API}
 
       - name: Commits the code to the repo
-        uses: stefanzweifel/git-auto-commit-action@v4.15.1
+        uses: stefanzweifel/git-auto-commit-action@v5.1.0
         id: auto-commit-action
         with:
           commit_user_name: ${{needs.code.outputs.committerName}}
@@ -1268,17 +1227,16 @@ jobs:
     steps:
       # run this action to get the workflow conclusion, if any of the previous jobs failed, it will fail the whole workflow
       # You can get the conclusion via env (env.WORKFLOW_CONCLUSION)
-      - uses: technote-space/workflow-conclusion-action@v3.0.1
+      - uses: technote-space/workflow-conclusion-action@v3.0.3
 
       - name: Slack Notification of successful build of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-        uses: wearerequired/slack-messaging-action@v2.0.2
+        uses: wearerequired/slack-messaging-action@v3.0.0
         # Populated by technote-space-workflow-conclusion-action above
         # # neutral, success, skipped, cancelled, timed_out, action_required, failure
         if: ${{ env.WORKFLOW_CONCLUSION == 'success' }}
         with:
           bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
           channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
-          message_id: ${{ needs.code.steps.slack.outputs.message_id }} # Updates existing message from the first step.
           payload: >-
             {
                 "text": ":github_octocat: *${{ github.repository }}* :firework-2: *CI Passed* :viasat-signal-animated-transparent: \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",
@@ -1323,7 +1281,7 @@ jobs:
             }
 
       - name: Slack Notification build failure of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-        uses: wearerequired/slack-messaging-action@v2.0.2
+        uses: wearerequired/slack-messaging-action@v3.0.0
 
         # Populated by technote-space-workflow-conclusion-action above
         # # neutral, success, skipped, cancelled, timed_out, action_required, failure
@@ -1331,7 +1289,6 @@ jobs:
         with:
           bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
           channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
-          message_id: ${{ needs.code.steps.slack.outputs.message_id }} # Updates existing message from the first step.
           payload: >-
             {
                 "text": ":github_octocat: *${{ github.repository }}* :tire-fire: *CI Failed* :viasat-signal-animated-transparent: \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",

@@ -1,0 +1,311 @@
+name: mermaid-diagram-gh-action
+description: Generates a mermaid diagram and a usage snippet from a given GitHub Action by reading its action.yml or action.yaml
+
+author: vionix
+
+branding:
+  icon: anchor
+  color: blue
+
+inputs:
+  org-repo-url:
+    description: Full URL to the repository home (e.g., https://github.com/owner/repo or https://ghe.example.com/org/repo)
+    required: true
+    type: string
+  github-token:
+    description: The token to use for API calls (dotcom or GHES). Must have read access to the repo.
+    required: true
+    type: string
+  ref:
+    description: Ref to load the action metadata from (tag/sha/branch). If not provided, the repository default branch is used.
+    required: false
+    type: string
+
+outputs:
+  mermaid:
+    description: The mermaid diagram showing the inputs and outputs
+    value: ${{ steps.action-diagram.outputs.mermaid }}
+  usage:
+    description: A ready-to-copy workflow snippet showing how to use the action
+    value: ${{ steps.action-diagram.outputs.usage }}
+  reuse:
+    description: A ready-to-copy workflow snippet showing how to use the action
+    value: ${{ steps.action-diagram.outputs.reuse }}
+
+runs:
+  using: composite
+  steps:
+    - name: Convert action to Mermaid + Usage
+      id: action-diagram
+      uses: actions/github-script@v7
+      env:
+        ORG_REPO_URL: ${{ inputs.org-repo-url }}
+        TARGET_REF: ${{ inputs.ref }}
+        PROBE_TOKEN: ${{ inputs.github-token }}
+      with:
+        result-encoding: json
+        script: |
+          const fs = require('fs');
+          const os = require('os');
+          const path = require('path');
+          const { execFileSync } = require('child_process');
+
+          function sha1(str){
+            const crypto = require('crypto');
+            return crypto.createHash('sha1').update(str).digest('hex');
+          }
+
+          function parseRepoUrl(repoUrl) {
+            let u;
+            try { u = new URL(repoUrl.trim()); }
+            catch { throw new Error(`Invalid org-repo-url: ${repoUrl}`); }
+            const parts = u.pathname.split('/').filter(Boolean);
+            if (parts.length < 2) throw new Error(`org-repo-url must be like https://host/owner/repo`);
+            const owner = parts[0];
+            const repo = parts[1];
+            const webBase = `${u.protocol}//${u.host}`;
+            const apiBase = (u.host === 'github.com') ? 'https://api.github.com' : `${webBase}/api/v3`;
+            return { owner, repo, webBase, apiBase };
+          }
+
+          function ensureYq() {
+            try {
+              execFileSync('yq', ['--version'], { encoding: 'utf-8' });
+              console.log('[yq] Found.');
+            } catch {
+              console.log('[yq] Installing yq...');
+              execFileSync('bash', ['-lc', `
+                set -e
+                curl -L https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64 -o /usr/local/bin/yq
+                chmod +x /usr/local/bin/yq
+              `], { stdio: 'inherit' });
+              console.log('[yq] Installed.');
+            }
+          }
+
+          function pickFontColor(bg='#a2a5a9'){
+            const m = bg.trim().toLowerCase().match(/^#?([0-9a-f]{6})$/);
+            const hex = m?m[1]:'a2a5a9';
+            const r=parseInt(hex.slice(0,2),16), g=parseInt(hex.slice(2,4),16), b=parseInt(hex.slice(4,6),16);
+            const s=(v)=>{const x=v/255;return x<=0.03928?x/12.92:Math.pow((x+0.055)/1.055,2.4);};
+            const L=0.2126*s(r)+0.7152*s(g)+0.0722*s(b);
+            return L>0.5?'#000':'#fff';
+          }
+
+          async function fetchJson(url, token) {
+            const headers = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const res = await fetch(url, { headers });
+            if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+            return res.json();
+          }
+
+          async function fetchText(url, token, accept='application/vnd.github.raw') {
+            const headers = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const res = await fetch(url, { headers });
+            if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+            return res.text();
+          }
+
+          async function safeRepoGet(owner, repo, apiBase, token){
+            const url = `${apiBase.replace(/\/+$/,'')}/repos/${owner}/${repo}`;
+            try {
+              return await fetchJson(url, token);
+            } catch (e) {
+              console.log(`[RepoGet] Authenticated failed: ${e.message}`);
+              try {
+                const anon = await fetchJson(url, null);
+                console.log('[RepoGet] Anonymous fallback succeeded.');
+                return anon;
+              } catch (fe) {
+                console.log(`[RepoGet] Anonymous fetch failed: ${fe.message}`);
+                throw e;
+              }
+            }
+          }
+
+          async function resolveRef(owner, repo, requestedRef, apiBase, token){
+            if(requestedRef && requestedRef.trim()){
+              console.log(`[Ref] Using requested ref: ${requestedRef}`);
+              return requestedRef.trim();
+            }
+            console.log('[Ref] Resolving default branch...');
+            const d = await safeRepoGet(owner, repo, apiBase, token);
+            const def = d.default_branch || 'main';
+            console.log('[Ref] default_branch:', def);
+            return def;
+          }
+
+          async function fetchRawYaml(owner, repo, filePath, ref, apiBase, token){
+            const base = apiBase.replace(/\/+$/,'');
+            const url = `${base}/repos/${owner}/${repo}/contents/${encodeURIComponent(filePath)}${ref?`?ref=${encodeURIComponent(ref)}`:''}`;
+            if (token) {
+              try {
+                const t = await fetchText(url, token, 'application/vnd.github.raw');
+                console.log(`[Content] ${filePath} via auth OK (len=${t.length})`);
+                return t;
+              } catch (e) {
+                console.log(`[Content] Auth fetch failed for ${filePath}: ${e.message}`);
+              }
+            }
+            const t = await fetchText(url, null, 'application/vnd.github.raw');
+            console.log(`[Content] ${filePath} via anonymous OK (len=${t.length})`);
+            return t;
+          }
+
+          function makeClickLink(webBase, orgRepo, aInYaml, ref, line){
+            const [owner, repo] = orgRepo.split('/');
+            const encodedRef = encodeURIComponent(ref);
+            return `${webBase}/${owner}/${repo}/blob/${encodedRef}/action.y${aInYaml?'a':''}ml#L${line}`;
+          }
+
+          function convertToMermaid(json, rawYaml, opts){
+            if(!json || !Object.keys(json).length) throw new Error('Action is empty');
+            const name = json.name || 'Unnamed Action';
+            let mermaid='```mermaid\n';
+            mermaid+='---\n';
+            mermaid+=`title: ${opts.webBase}/${opts.orgRepo}@${opts.ref}\n`;
+            mermaid+='---\n';
+            mermaid+='flowchart LR\n';
+            const inputs = json.inputs?Object.keys(json.inputs):[];
+            for(const input of inputs){
+              const required = json.inputs[input]?.required?'required':'optional';
+              mermaid+=`${input}:::${required}-->action(${name}):::action\n`;
+            }
+            const outputs = json.outputs?Object.keys(json.outputs):[];
+            for(const output of outputs){
+              mermaid+=`action(${name})-->${output}:::output\n`;
+            }
+            const bg = json.branding?.color || '#a2a5a9';
+            const fontColor = pickFontColor(bg);
+            mermaid+='classDef required fill:#6ba06a,stroke:#333,stroke-width:3px\n';
+            mermaid+='classDef optional fill:#d9b430,stroke:#333,stroke-width:3px\n';
+            mermaid+=`classDef action fill:${bg},stroke:#333,stroke-width:3px,color:${fontColor}\n`;
+            mermaid+='classDef output fill:#fff,stroke:#333,stroke-width:3px,color:#333\n';
+            function findLine(contents, token){
+              const lines = contents.split('\n');
+              for(let i=0;i<lines.length;i++){
+                if(lines[i].includes(token)) return i+1;
+              }
+              return null;
+            }
+            const orgRepo = `${opts.owner}/${opts.repo}`;
+            for(const input of inputs){
+              const line = findLine(rawYaml, input);
+              if(line) mermaid+=`click ${input} "${makeClickLink(opts.webBase, orgRepo, opts.aInYaml, opts.ref, line)}"\n`;
+            }
+            for(const output of outputs){
+              const line = findLine(rawYaml, output);
+              if(line) mermaid+=`click ${output} "${makeClickLink(opts.webBase, orgRepo, opts.aInYaml, opts.ref, line)}"\n`;
+            }
+            mermaid+='```';
+            return mermaid;
+          }
+
+          function buildUsageSnippet(json, owner, repo, ref) {
+            const actionName = json.name || `${owner}/${repo}`;
+            const actionId = actionName.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+            const inputs = json.inputs ? Object.entries(json.inputs) : [];
+            const withLines = inputs.map(([name, spec]) => {
+              const desc = (spec?.description || '').replace(/"/g,'\\"').replace(/\r?\n/g,' ');
+              // Provide a placeholder suggesting description usage or default value
+              const placeholder = desc ? desc : (spec?.default !== undefined ? `Default: ${spec.default}` : 'TODO');
+              let isRequired = desc ? desc : (spec?.required !== undefined ? `${spec.required}` : 'false');
+              isRequired = isRequired == "true" ? "[✔️required] " : "";
+              return `    ${name}: "${isRequired}${placeholder}"`;
+            });
+            return [
+              '```yaml',
+              `- name: Using the GitHub Action ${owner}/${repo}`,
+              `  id: ${actionId}`,
+              `  uses: ${owner}/${repo}@${ref}`,
+              inputs.length ? '  with:' : '',
+              ...withLines,
+              '```'
+            ].filter(Boolean).join('\n');
+          }
+
+          function buildReuseSnippet(json, owner, repo) {
+            const outputs = json.outputs ? Object.entries(json.outputs) : [];
+            const actionName = json.name || `${owner}/${repo}`;
+            const actionId = `${actionName.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')}`;
+            const echoLines = outputs.map(([name, spec]) => {
+              const desc = (spec?.description || '').replace(/\r?\n/g,' ').trim();
+              const label = desc || name;
+              return `       echo "${label}: \$\{\{ steps\.${actionId}.outputs.${name} \}\}"`;
+            });
+            return [
+              '```yaml',
+              `- name: Reusing results from a successful ${owner}/${repo}`,
+              `  id: ${actionId}-results`,
+              '  run: |',
+              ...echoLines.length ? echoLines : ['       echo "No outputs defined by the action."'],
+              '```'
+            ].join('\n');
+          }
+
+          async function main(){
+            try {
+              const repoUrl = (process.env.ORG_REPO_URL || '').trim();
+              if(!repoUrl) throw new Error('org-repo-url is required.');
+              const { owner, repo, webBase, apiBase } = parseRepoUrl(repoUrl);
+              const runtimeToken = process.env.PROBE_TOKEN.trim();
+              const requestedRef = (process.env.TARGET_REF || '').trim();
+
+              console.log('[Init] ORG_REPO_URL:', repoUrl);
+              console.log('[Init] Derived webBase:', webBase);
+              console.log('[Init] Derived apiBase:', apiBase);
+              console.log('[Init] Token length:', runtimeToken.length);
+              console.log('[Init] Token sha1 (masked):', runtimeToken ? sha1(runtimeToken).slice(0,10)+'...' : '(none)');
+              console.log('[Init] TARGET_REF(requested):', requestedRef || '(none)');
+
+              const ref = await resolveRef(owner, repo, requestedRef, apiBase, runtimeToken);
+
+              let rawYaml='', aInYaml=false;
+              try {
+                rawYaml = await fetchRawYaml(owner, repo, 'action.yml', ref, apiBase, runtimeToken);
+              } catch(e){
+                console.log('[Content] action.yml failed, trying action.yaml:', e.message);
+                rawYaml = await fetchRawYaml(owner, repo, 'action.yaml', ref, apiBase, runtimeToken);
+                aInYaml=true;
+              }
+
+              ensureYq();
+
+              const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(),'yq-'));
+              const yamlPath = path.join(tmpDir, aInYaml?'action.yaml':'action.yml');
+              fs.writeFileSync(yamlPath, rawYaml,'utf-8');
+              let actionJson={};
+              try {
+                const jsonOut = execFileSync('yq',['-o=json','.',yamlPath],{encoding:'utf-8'});
+                actionJson = JSON.parse(jsonOut);
+              } finally {
+                try{ fs.unlinkSync(yamlPath); }catch{}
+                try{ fs.rmdirSync(tmpDir); }catch{}
+              }
+
+              const mermaid = convertToMermaid(actionJson, rawYaml, {
+                owner, repo, orgRepo: `${owner}/${repo}`, aInYaml, ref, webBase
+              });
+
+              const usage = buildUsageSnippet(actionJson, owner, repo, ref);
+              const reuse = buildReuseSnippet(actionJson, owner, repo);
+
+              core.setOutput('mermaid', mermaid);
+              core.setOutput('usage', usage);
+              core.setOutput('reuse', reuse);
+
+              console.log('[Done] Mermaid length:', mermaid.length);
+              console.log('[Done] Usage snippet length:', usage.length);
+              console.log('[Done] Reuse snippet length:', reuse.length);
+
+              return { ok:true };
+            } catch(e){
+              console.log('[ERROR]', e.message);
+              core.setFailed(e.message);
+              return { ok:false, error:e.message };
+            }
+          }
+
+          await main();

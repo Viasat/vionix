@@ -1,0 +1,43 @@
+####
+#### Author: Marcello DeSales (@mdesales)
+####
+#### This is a composable github Actions Workflow that reuses CodeQL workflow
+####
+name: vionix-github-actions-codeql
+
+on:
+  schedule:
+    - cron: '37 16 * * 5'
+
+  # Please specify an on.push hook to analyze and see code scanning alerts from the default branch on the Security tab.
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/**'
+      - 'actions/**'
+
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+
+    paths:
+      - '.github/**'
+      - 'actions/**'
+
+    branches:
+      - develop
+      - feature/**
+      - bugfix/**
+      - master
+      - main
+
+jobs:
+  ghaction-codeql:
+    name: 🐙 action
+    secrets: inherit
+    uses: Viasat/vionix/.github/workflows/github-ghas-codeql-actions-workflow.yaml@main
+    with:
+      github-action-runner: code-scanning

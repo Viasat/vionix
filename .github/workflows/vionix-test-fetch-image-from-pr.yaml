@@ -1,0 +1,375 @@
+name: vionix-test-fetch-image-for-signing
+run-name: Fetching PR information of ${{ inputs.pr-url }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr-url:
+        description: 'Pull Request URL (e.g., https://<git-host>/<org>/<repo>/pull/21)'
+        required: true
+        type: string
+      vault-transit-cosign-key:
+        description: 'The name of the key in Vault'
+        required: false
+        default: vionix_github-cosign-ecdsa-p256-key
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  checks: read
+  actions: read
+  statuses: read
+
+jobs:
+  extract:
+    runs-on: vionix
+    name: 🔎 extract
+    outputs:
+      build-pr-revision: ${{ steps.find.outputs.build-pr-revision }}
+      build-docker-image: ${{ steps.find.outputs.build-docker-image }}
+      build-docker-image-tag: ${{ steps.find.outputs.build-docker-image-tag }}
+      build-docker-image-registry: ${{ steps.find.outputs.build-docker-image-registry }}
+      build-docker-image-repo-path: ${{ steps.find.outputs.build-docker-image-repo-path }}
+      build-docker-image-registry-url: ${{ steps.find.outputs.build-docker-image-registry-url }}
+    steps:
+      - name: Find docker image and Prisma Cloud details from PR comments
+        id: find
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const prUrl = '${{ inputs.pr-url }}';
+            const m = prUrl.match(/^https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/);
+            if (!m) {
+              core.setFailed(`Invalid PR URL: ${prUrl}`);
+              return;
+            }
+
+            const [_, owner, repo, numberStr] = m;
+            const issue_number = parseInt(numberStr, 10);
+
+            core.summary.addHeading(':octocat: PR Information', 2)
+                        .addRaw(`* Provided PR URL: ${prUrl}<br/>`)
+                        .addRaw(`* PR #: ${issue_number}<br/>`);
+
+            // Fetch all PR comments
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number, per_page: 100 }
+            );
+
+            core.summary.addRaw(`* Number of comments: ${comments.length}`, true);
+
+            const hasSbomHeader = /(^|\n)#\s*:jigsaw:\s+SBOM Report(\n|$)/m;
+            const whaleRegex = /^##\s*:whale:\s+([^\s#]+.*)$/m;
+            const prismaScanHeader = /Prisma Cloud Scan/i;
+            const revisionRegex = />\s*\*\s*Revision:\s*([0-9a-fA-F]+)/i;
+            const artifactoryRegex = />\s*\*\s*Artifactory URL:\s*\[([^\]]+)\]/i;
+
+            let foundImage = false;
+            let foundPrisma = false;
+
+            // --- Loop through PR comments ---
+            for (const c of comments) {
+              const body = c.body || '';
+
+              // --- Look for SBOM Docker image ---
+              if (!foundImage && hasSbomHeader.test(body)) {
+                const match = body.match(whaleRegex);
+                if (match) {
+                  const image = match[1].trim();
+                  core.info(`Found docker image: ${image}`);
+                  core.setOutput('build-docker-image', image);
+                  foundImage = true;
+
+                  // Parse registry/tag
+                  let tag = "latest";
+                  if (image.includes(":")) tag = image.split(":").pop();
+                  const parts = image.split("/");
+                  let registry = "docker.io";
+                  let repoPath = image;
+                  if (parts[0].includes(".") || parts[0].includes(":")) {
+                    registry = parts[0];
+                    repoPath = parts.slice(1).join("/").split(":")[0];
+                  }
+
+                  // Add Docker summary
+                  core.summary.addHeading(':whale: Built Docker Image', 2);
+                  core.summary.addTable([
+                    [
+                      { data: 'Registry', header: true },
+                      { data: 'Repository', header: true },
+                      { data: 'Tag', header: true }
+                    ],
+                    [
+                      { data: registry },
+                      { data: repoPath },
+                      { data: tag }
+                    ]
+                  ]);
+                  core.setOutput('build-docker-image-registry', registry);
+                  core.setOutput('build-docker-image-repo-path', repoPath);
+                  core.setOutput('build-docker-image-tag', tag);
+                }
+              }
+
+              // --- Look for Prisma Cloud Scan details ---
+              if (!foundPrisma && prismaScanHeader.test(body)) {
+                const revisionMatch = body.match(revisionRegex);
+                const artifactoryMatch = body.match(artifactoryRegex);
+
+                if (revisionMatch && artifactoryMatch) {
+                  const revision = revisionMatch[1];
+                  const artifactoryUrl = artifactoryMatch[1];
+
+                  core.info(`Found Prisma Cloud Scan details: revision=${revision}, artifactory=${artifactoryUrl}`);
+                  core.setOutput('build-pr-revision', revision);
+                  core.setOutput('build-docker-image-registry-url', artifactoryUrl);
+                  foundPrisma = true;
+
+                  // Add Prisma summary
+                  core.summary.addHeading(':shield: Prisma Cloud Scan', 2);
+                  core.summary.addTable([
+                    [
+                      { data: 'Revision', header: true },
+                      { data: 'Artifactory URL', header: true }
+                    ],
+                    [
+                      { data: `${{ github.server_url }}/${owner}/${repo}/commit/${revision}` },
+                      { data: `[${artifactoryUrl}]` }
+                    ]
+                  ]);
+                }
+              }
+
+              if (foundImage && foundPrisma) break;
+            }
+
+            // --- Write summary ---
+            await core.summary.write();
+
+            if (!foundImage) {
+              core.warning('No Docker image found in PR comments with SBOM Report block.');
+            }
+            if (!foundPrisma) {
+              core.warning('No Prisma Cloud Scan details found in PR comments.');
+            }
+
+            if (!foundImage && !foundPrisma) {
+              core.setFailed('Neither Docker image nor Prisma Cloud Scan information was found.');
+            }
+
+  sign:
+    name: ✍️ sign
+    runs-on: vionix
+    needs: [extract]
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VAULT_TRANSIT_COSIGN_KEY: ${{ inputs.vault-transit-cosign-key }}
+    steps:
+      - name: Signing the following docker image
+        run: |
+          echo "# :whale: Docker Image Sign" >> $GITHUB_STEP_SUMMARY
+          echo "* Build revision: ${{ needs.extract.outputs.build-pr-revision }}" >> $GITHUB_STEP_SUMMARY
+          echo "* Docker Registry: ${{ needs.extract.outputs.build-docker-image-registry }}" >> $GITHUB_STEP_SUMMARY
+          echo "* Build Docker Image: ${{ needs.extract.outputs.build-docker-image }}" >> $GITHUB_STEP_SUMMARY
+          echo "* Build Docker Image Registry: ${{ needs.extract.outputs.build-docker-image-registry-url }})" >> $GITHUB_STEP_SUMMARY
+
+      - name: Prep docker config dir
+        run: mkdir -p ${{ github.workspace }}/.docker
+
+      - name: Login to Artifactory Docker Registry
+        uses: docker/login-action@v3.6.0
+        env:
+          DOCKER_CONFIG: ${{ github.workspace }}/.docker
+        with:
+          registry: ${{ needs.extract.outputs.build-docker-image-registry }}
+          username: ${{ secrets.ARTIFACTORY_SVC_USER }}
+          password: ${{ secrets.ARTIFACTORY_SVC_PASS }}
+
+      - name: Docker Info to show the home
+        run: |
+          docker info
+          ls -la ${{ github.workspace }}
+          ls -la ${{ github.workspace }}/.docker
+
+      - name: Verify the Docker credentials, which is short-lived during the workflow life-time
+        run: |
+          echo "===== Docker config.json ====="
+          if [ ! -f ${{ github.workspace }}/.docker/config.json ]; then
+            echo "ERROR: Docker login file was NOT created by the action!"
+            exit 1
+          fi
+          cat ${{ github.workspace }}/.docker/config.json | jq .
+
+      # https://<git-host>/iam/vault/pull/1332
+      # https://docs.sigstore.dev/cosign/key_management/overview/#hashicorp-vault
+      # This provides VAULT_URL and VAULT_TOKEN env vars for cosign, as it will know how to create the API call
+      # Created transit key vionix_github-cosign-ecdsa-p256-key at https://<vault-host>/ui/vault/secrets/transit/show/vionix_github-cosign-ecdsa-p256-key?tab=details
+      # https://developer.hashicorp.com/vault/api-docs/secret/transit, (key format ecdsa-p256 for cosign support)
+      - name: OIDC Auth with vault using Vault Transit 
+        uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3.4.0
+        with:
+            method: jwt
+            path: git-jwt
+            url: ${{ vars.VAULT_URL }}
+            role: ${{ vars.VAULT_AUTH_ROLE }}
+            caCertificate: ${{ vars.VAULT_CA_CERT }}
+            exportToken: true
+
+      - name: Pull the built docker image and extract the digest
+        id: image-digest
+        run: |
+          docker pull ${{ needs.extract.outputs.build-docker-image }}
+          IMAGE_DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' ${{ needs.extract.outputs.build-docker-image }})"
+          echo "* Build Docker Image Digest: ${IMAGE_DIGEST}" >> $GITHUB_STEP_SUMMARY
+          echo "digest=$IMAGE_DIGEST" >> $GITHUB_OUTPUT
+
+          # Cosign triangulate will return the full value, the hash included
+          # IMAGE_DIGEST_HASH=$(echo "${IMAGE_DIGEST}" | awk -F":" '{ print $2 }')
+          # echo "hash=$IMAGE_DIGEST_HASH" >> $GITHUB_OUTPUT
+
+      - name: Verify the digest value before
+        run: |
+          echo "DIGEST IS ${{ steps.image-digest.outputs.digest }}"
+          if [ -z "${{ steps.image-digest.outputs.digest }}" ]; then
+            echo "Image digest is empty!"
+            exit 1
+          fi
+
+      # The --yes flag tells cosign to skip pushing the signature to a public transparency log (Rekor). 
+      # This is often desired when using a private KMS like Vault where the user may manage verification 
+      # internally rather than relying on public infrastructure.
+      # CLI vault read -field=keys transit/keys/vionix_github-cosign-ecdsa-p256-key | jq -r '.[].public_key' > cosign.pub
+      - name: Fetch the Vault Transit public key ${{ vars.VAULT_URL }}/transit/keys/${VAULT_TRANSIT_COSIGN_KEY} for air-gapped verification from Vault API
+        run: |
+          curl -k -H "X-Vault-Token: $VAULT_TOKEN" \
+            "${{ vars.VAULT_URL }}/v1/transit/keys/${VAULT_TRANSIT_COSIGN_KEY}" | jq
+
+          # cosign Input File Mode: When you provide the key to cosign using the --key [FILE_PATH] flag, cosign specifically looks for a file structured with those PEM headers.
+          # Vault server has a self-signed certificate so using -k 
+          curl -k -s -H "X-Vault-Token: $VAULT_TOKEN" ${{ vars.VAULT_URL }}/v1/transit/keys/${VAULT_TRANSIT_COSIGN_KEY} > vault-pub-key.json
+          cat vault-pub-key.json | jq -r '.data.keys | .[] | .public_key' > cosign.pub
+          TYPE=$(cat vault-pub-key.json | jq -r '.data.type')
+
+          # Save the key to a file for later steps
+          echo "# 🔑 Vault KMS Store" >> signing.md
+          echo "> * [!TIP]" >> verified.md
+          echo "> * Vault is used as a KMS for Cosign" >> verified.md
+          echo "* Key [${{ vars.VAULT_URL }}/secrets/transit/keys/${VAULT_TRANSIT_COSIGN_KEY}](${{ vars.VAULT_URL }}/ui/vault/secrets/transit/show/${VAULT_TRANSIT_COSIGN_KEY}?tab=actions)" >> signing.md
+          echo "* Type: ${TYPE}" >> signing.md
+          echo "* Format: PEM Privacy-Enhanced Mail, format when reading from a local file" >> signing.md
+          echo "* Verification Bundle file: image.sigstore.json" >> verified.md
+          echo '```' >> signing.md
+          cat cosign.pub >> signing.md
+          echo '```' >> signing.md
+
+          cat signing.md >> verified.md
+          cat signing.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Grant write permissions to workspace directory
+        run: chmod -R 777 ${{ github.workspace }}
+
+      # The --yes flag tells cosign to skip pushing the signature to a public transparency log (Rekor). 
+      # This is often desired when using a private KMS like Vault where the user may manage verification 
+      # internally rather than relying on public infrastructure.
+      - name: ✍🏼 Sign generated text using cosign saving the bundle for air-gapped scenarios
+        run: |
+          echo "Will be signing the docker image ${{ needs.extract.outputs.build-docker-image }} through the DIGEST=${{ steps.image-digest.outputs.digest }}"
+          echo "${{ vars.VAULT_CA_CERT }}" | base64 -d > vault-ca-cert.pem
+          docker run --rm \
+            --user $(id -u):$(id -g) \
+            -v ${{ github.workspace }}/.docker:${{ github.workspace }}/.docker:ro \
+            -e DOCKER_CONFIG=${{ github.workspace }}/.docker \
+            -v ${{ github.workspace }}:${{ github.workspace }} \
+            -w ${{ github.workspace }} \
+            -e ACTIONS_RUNTIME_URL=${ACTIONS_RUNTIME_URL} \
+            -e ACTIONS_RUNTIME_TOKEN=${ACTIONS_RUNTIME_TOKEN} \
+            -e GITHUB_ACTIONS=${GITHUB_ACTIONS} \
+            -e GITHUB_REPOSITORY=${GITHUB_REPOSITORY} \
+            -e GITHUB_REF=${{ github.event.pull_request.head.ref }} \
+            -e GITHUB_SHA=${{ github.event.pull_request.head.sha }} \
+            -e GITHUB_WORKFLOW=${GITHUB_WORKFLOW} \
+            -e GITHUB_RUN_ID=${GITHUB_RUN_ID} \
+            -e GITHUB_RUN_ATTEMPT=${GITHUB_RUN_ATTEMPT} \
+            -e RUNNER_TEMP=${RUNNER_TEMP} \
+            -e COSIGN_EXPERIMENTAL=true \
+            -e VAULT_ADDR=${{ vars.VAULT_URL }} \
+            -e VAULT_TOKEN=${VAULT_TOKEN} \
+            -e VAULT_CACERT=vault-ca-cert.pem \
+            remote-ghcr.docker.<artifactory-host>/sigstore/cosign/cosign:v2.2.1 \
+            sign --key hashivault://${VAULT_TRANSIT_COSIGN_KEY} --yes --output-file image.sigstore.json "${{ steps.image-digest.outputs.digest }}"
+
+      - name: Cosign triangulate to get the signature object name
+        run: |
+          # The repo:sha256-hash is generated by triangulate from the digest itself
+          SIG_REF="$(docker run --rm remote-ghcr.docker.<artifactory-host>/sigstore/cosign/cosign:v2.2.1 triangulate ${{ steps.image-digest.outputs.digest }})"
+          SIG_REF_FILENAME=$(echo ${SIG_REF} | awk -F":" '{ print $2 }')
+
+          # Just remove the last path from the Registry URL and replace with the SIG_REF_FILENAME
+          IMAGE_URL="${{ needs.extract.outputs.build-docker-image-registry-url }}"
+          echo "Image URL is ${IMAGE_URL}"
+          SIG_REF_REGISTRY_URL="${IMAGE_URL%/*}"
+          echo "Image URL without version ${SIG_REF_REGISTRY_URL}"
+          SIG_REF_REGISTRY_URL="${SIG_REF_REGISTRY_URL}/${SIG_REF_FILENAME}"
+          echo "Image URL with signature ${SIG_REF_REGISTRY_URL}"
+
+          echo "# 🔏 Docker Image Digital Signature" >> $GITHUB_STEP_SUMMARY
+          echo "* The docker image was signed by cosign, whose signature was pushed to the docker registry itself as an OCI object!" >> $GITHUB_STEP_SUMMARY
+          echo "  * Signature name: ${SIG_REF}" >> $GITHUB_STEP_SUMMARY
+          echo "  * Signature in Docker Registry: ${SIG_REF_REGISTRY_URL}" >> $GITHUB_STEP_SUMMARY
+
+      - name: 🛂 Verify the signature of the docker image using the bundle for air-gapped scenarios
+        run: |
+          echo "Will be verifying the docker image ${{ needs.extract.outputs.build-docker-image }} through the DIGEST=${{ steps.image-digest.outputs.digest }}"
+          docker run --name verify-signature \
+            --user $(id -u):$(id -g) \
+            -v ${{ github.workspace }}/.docker:${{ github.workspace }}/.docker:ro \
+            -e DOCKER_CONFIG=${{ github.workspace }}/.docker \
+            -v ${{ github.workspace }}:${{ github.workspace }} \
+            -w ${{ github.workspace }} \
+            -e ACTIONS_RUNTIME_URL=${ACTIONS_RUNTIME_URL} \
+            -e ACTIONS_RUNTIME_TOKEN=${ACTIONS_RUNTIME_TOKEN} \
+            -e GITHUB_ACTIONS=${GITHUB_ACTIONS} \
+            -e GITHUB_REPOSITORY=${GITHUB_REPOSITORY} \
+            -e GITHUB_REF=${{ github.event.pull_request.head.ref }} \
+            -e GITHUB_SHA=${{ github.event.pull_request.head.sha }} \
+            -e GITHUB_WORKFLOW=${GITHUB_WORKFLOW} \
+            -e GITHUB_RUN_ID=${GITHUB_RUN_ID} \
+            -e GITHUB_RUN_ATTEMPT=${GITHUB_RUN_ATTEMPT} \
+            -e COSIGN_EXPERIMENTAL=true \
+            -e TUF_ROOT="${{ github.workspace }}/.sigstore-cache" \
+            remote-ghcr.docker.<artifactory-host>/sigstore/cosign/cosign:v2.2.1 \
+            verify --key cosign.pub --output-file image.sigstore.json "${{ steps.image-digest.outputs.digest }}"
+
+          echo "# 🛂 Signature Verification" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          docker logs verify-signature 2>&1 | tee -a verify.logs
+          cat verify.logs >>  $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "> [!TIP]" >> $GITHUB_STEP_SUMMARY
+          echo "> * Verifying with the public key and output file" >> $GITHUB_STEP_SUMMARY
+          echo "> * This is used for air-gapped scenarios" >> $GITHUB_STEP_SUMMARY
+          echo ">   * Both the public key and the signature are provided offline for verification" >> $GITHUB_STEP_SUMMARY
+
+      - name: Fix the permissions of the image.sigstore.json bundle
+        run: |
+          ls -la image.sigstore.json
+          ls -la cosign.pub
+
+          chmod +777 image.sigstore.json
+
+          ls -la image.sigstore.json
+          ls -la cosign.pub
+
+      - name: Upload public key as artifact for verification job
+        uses: actions/upload-artifact@v3
+        with:
+          name: cosign-verification
+          path: |
+            image.sigstore.json
+            cosign.pub

@@ -1,0 +1,477 @@
+####
+#### Author: Marcello DeSales (@mdesales)
+####
+name: vionix-github-workflows-verify-remote-tests
+run-name: 🚨 Verification of PR ${{ github.event.pull_request.number }} using demo repo
+
+concurrency:
+  group: github-workflows-remote-tests-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths: 
+      - ".github/**/*"
+      - "actions/**/*"
+
+env:
+  VERIFY_REPO: Viasat/vionix-demo-verified
+  VAULT_TRANSIT_COSIGN_KEY: vionix_github-cosign-ecdsa-p256-key
+  VERIFY_REPO_PR_CHECKS_LIST: "🐳 docker / 📦 build,🚦 check / ✅️ test-code,🔒 check / 🏳️‍🌈⃤ prisma"
+
+jobs:
+  verify:
+    name: 🚨 verify-demo
+    runs-on: vionix
+    permissions:
+      contents: write
+      id-token: write
+      checks: read
+      statuses: read
+    outputs:
+      githubActionJobName: ${{ steps.set_base_values.outputs.githubActionJobName }}
+    steps:
+      - name: Checkout the demo verification repo
+        uses: actions/checkout@v4.2.2
+
+      - name: Fetch build metadata
+        run: |
+          echo "BUILD_JOB_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> $GITHUB_ENV
+          BUILD_DATE_TIME=$(date +'%Y-%m-%d %H:%m:%S %Z')
+          echo "BUILD_DATE_TIME=${BUILD_DATE_TIME}" >> $GITHUB_ENV
+          JOB_TIMESTAMP=$(date +%s)
+          echo "JOB_TIMESTAMP=${JOB_TIMESTAMP}" >> $GITHUB_ENV
+          COMMITTER_NAME=$(git --no-pager show -s --format="%an")
+          echo "COMMITTER_NAME=${COMMITTER_NAME}" >> $GITHUB_ENV
+          COMMITTER_EMAIL=$(git --no-pager show -s --format="%ae")
+          echo "COMMITTER_EMAIL=${COMMITTER_EMAIL}" >> $GITHUB_ENV
+
+          VERIFICATION_BRANCH_NAME=${{ github.head_ref }}
+          echo "VERIFICATION_BRANCH_NAME=${VERIFICATION_BRANCH_NAME}" >> $GITHUB_ENV
+
+          LONG_SHA=${{ github.event.pull_request.head.sha }}
+          GIT_SHORT_SHA=${LONG_SHA:0:7}
+          echo "GIT_SHORT_SHA=${GIT_SHORT_SHA}" >> $GITHUB_ENV
+          env
+
+      - name: Get repo metatada
+        id: repo-metadata
+        uses: octokit/request-action@v2.4.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+        with:
+          # https://docs.github.com/en/enterprise-server@3.11/rest/branches/branches?apiVersion=2022-11-28#list-branches
+          route: GET /repos/${{ env.VERIFY_REPO }}
+
+      - name: Parse some demo repo metadata
+        run: |
+          echo '${{ steps.repo-metadata.outputs.data }}' | jq
+          DEMO_DEFAULT_BRANCH=$(echo '${{ steps.repo-metadata.outputs.data }}' | jq -r '.default_branch')
+          echo "DEMO_DEFAULT_BRANCH=${DEMO_DEFAULT_BRANCH}" >> $GITHUB_ENV
+          echo "Default branch is ${DEMO_DEFAULT_BRANCH}"
+
+      - name: Checkout the demo verification repo
+        uses: actions/checkout@v4.2.2
+        with:
+          repository: ${{ env.VERIFY_REPO }}
+          path: demo-verify
+          token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+
+      - name: Update file for verification
+        run: |
+          echo "# Latest build of Vionix Workflows PR ${{ github.event.pull_request.number }}" >> verified.md
+          echo "* Repository: ${{ github.server_url }}/${{ github.repository }}" >> verified.md
+          echo "* PR: ${{ github.server_url }}/${{ github.repository }}/pull/${{ github.event.pull_request.number }}" >> verified.md
+          echo "* Build URL: ${BUILD_JOB_URL}" >> verified.md
+          echo "* SHA: [${GIT_SHORT_SHA}](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.event.pull_request.head.sha }})" >> verified.md
+          echo "* Time: ${BUILD_DATE_TIME}" >> verified.md
+          echo "* Who: ${COMMITTER_NAME} <${COMMITTER_EMAIL}>" >> verified.md
+          echo "" >> verified.md
+          echo "# Workflow Verification" >> verified.md
+          echo "> * [!NOTE]" >> verified.md
+          echo "> * This section must be completed by the application itself. If not, then the build was a failure." >> verified.md
+          cat verified.md >> $GITHUB_STEP_SUMMARY
+
+      # https://<git-host>/iam/vault/pull/1332
+      # https://docs.sigstore.dev/cosign/key_management/overview/#hashicorp-vault
+      # This provides VAULT_URL and VAULT_TOKEN env vars for cosign, as it will know how to create the API call
+      # Created transit key vionix_github-cosign-ecdsa-p256-key at https://<vault-host>/ui/vault/secrets/transit/show/vionix_github-cosign-ecdsa-p256-key?tab=details
+      # https://developer.hashicorp.com/vault/api-docs/secret/transit, (key format ecdsa-p256 for cosign support)
+      - name: OIDC Auth with vault using Vault Transit 
+        uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3.4.0
+        with:
+            method: jwt
+            path: git-jwt
+            url: ${{ vars.VAULT_URL }}
+            role: ${{ vars.VAULT_AUTH_ROLE }}
+            caCertificate: ${{ vars.VAULT_CA_CERT }}
+            exportToken: true
+
+      # The --yes flag tells cosign to skip pushing the signature to a public transparency log (Rekor). 
+      # This is often desired when using a private KMS like Vault where the user may manage verification 
+      # internally rather than relying on public infrastructure.
+      # CLI vault read -field=keys transit/keys/vionix_github-cosign-ecdsa-p256-key | jq -r '.[].public_key' > cosign.pub
+      - name: Fetch the Vault Transit public key ${{ vars.VAULT_URL }}/transit/keys/${VAULT_TRANSIT_COSIGN_KEY} for air-gapped verification from Vault API
+        run: |
+          curl -k -H "X-Vault-Token: $VAULT_TOKEN" \
+            "${{ vars.VAULT_URL }}/v1/transit/keys/${VAULT_TRANSIT_COSIGN_KEY}" | jq
+
+          # cosign Input File Mode: When you provide the key to cosign using the --key [FILE_PATH] flag, cosign specifically looks for a file structured with those PEM headers.
+          # Vault server has a self-signed certificate so using -k 
+          curl -k -s -H "X-Vault-Token: $VAULT_TOKEN" ${{ vars.VAULT_URL }}/v1/transit/keys/${VAULT_TRANSIT_COSIGN_KEY} > vault-pub-key.json
+          cat vault-pub-key.json | jq -r '.data.keys | .[] | .public_key' > cosign.pub
+          TYPE=$(cat vault-pub-key.json | jq -r '.data.type')
+
+          # Save the key to a file for later steps
+          echo "# 🔑 Vault KMS Store" >> signing.md
+          echo "> * [!TIP]" >> verified.md
+          echo "> * Vault is used as a KMS for Cosign" >> verified.md
+          echo "* Key [${{ vars.VAULT_URL }}/secrets/transit/keys/${VAULT_TRANSIT_COSIGN_KEY}](${{ vars.VAULT_URL }}/ui/vault/secrets/transit/show/${VAULT_TRANSIT_COSIGN_KEY}?tab=actions)" >> signing.md
+          echo "* Type: ${TYPE}" >> signing.md
+          echo "* Format: PEM Privacy-Enhanced Mail, format when reading from a local file" >> signing.md
+          echo "* Verification Bundle file: verified.sigstore.json" >> verified.md
+          echo '```' >> signing.md
+          cat cosign.pub >> signing.md
+          echo '```' >> signing.md
+
+          cat signing.md >> verified.md
+          cat signing.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Grant write permissions to workspace directory
+        run: chmod -R 777 ${{ github.workspace }}
+
+      # The --yes flag tells cosign to skip pushing the signature to a public transparency log (Rekor). 
+      # This is often desired when using a private KMS like Vault where the user may manage verification 
+      # internally rather than relying on public infrastructure.
+      - name: ✍🏼 Sign generated text using cosign
+        run: |
+          echo "${{ vars.VAULT_CA_CERT }}" | base64 -d > vault-ca-cert.pem
+          docker run --rm \
+            --user $(id -u):$(id -g) \
+            -v ${{ github.workspace }}:${{ github.workspace }} \
+            -w ${{ github.workspace }} \
+            -e ACTIONS_RUNTIME_URL=${ACTIONS_RUNTIME_URL} \
+            -e ACTIONS_RUNTIME_TOKEN=${ACTIONS_RUNTIME_TOKEN} \
+            -e GITHUB_ACTIONS=${GITHUB_ACTIONS} \
+            -e GITHUB_REPOSITORY=${GITHUB_REPOSITORY} \
+            -e GITHUB_REF=${{ github.event.pull_request.head.ref }} \
+            -e GITHUB_SHA=${{ github.event.pull_request.head.sha }} \
+            -e GITHUB_WORKFLOW=${GITHUB_WORKFLOW} \
+            -e GITHUB_RUN_ID=${GITHUB_RUN_ID} \
+            -e GITHUB_RUN_ATTEMPT=${GITHUB_RUN_ATTEMPT} \
+            -e RUNNER_TEMP=${RUNNER_TEMP} \
+            -e COSIGN_EXPERIMENTAL=true \
+            -e VAULT_ADDR=${{ vars.VAULT_URL }} \
+            -e VAULT_TOKEN=${VAULT_TOKEN} \
+            -e VAULT_CACERT=vault-ca-cert.pem \
+            remote-ghcr.docker.<artifactory-host>/sigstore/cosign/cosign:v2.2.1 \
+            sign-blob --key hashivault://${VAULT_TRANSIT_COSIGN_KEY} --yes verified.md --bundle ${{ github.workspace }}/verified.sigstore.json
+
+      - name: 🛂 Verify the signature before
+        run: |
+          docker run --rm \
+            --user $(id -u):$(id -g) \
+            -v ${{ github.workspace }}:${{ github.workspace }} \
+            -w ${{ github.workspace }} \
+            -e ACTIONS_RUNTIME_URL=${ACTIONS_RUNTIME_URL} \
+            -e ACTIONS_RUNTIME_TOKEN=${ACTIONS_RUNTIME_TOKEN} \
+            -e GITHUB_ACTIONS=${GITHUB_ACTIONS} \
+            -e GITHUB_REPOSITORY=${GITHUB_REPOSITORY} \
+            -e GITHUB_REF=${{ github.event.pull_request.head.ref }} \
+            -e GITHUB_SHA=${{ github.event.pull_request.head.sha }} \
+            -e GITHUB_WORKFLOW=${GITHUB_WORKFLOW} \
+            -e GITHUB_RUN_ID=${GITHUB_RUN_ID} \
+            -e GITHUB_RUN_ATTEMPT=${GITHUB_RUN_ATTEMPT} \
+            -e COSIGN_EXPERIMENTAL=true \
+            -e TUF_ROOT="${{ github.workspace }}/.sigstore-cache" \
+            remote-ghcr.docker.<artifactory-host>/sigstore/cosign/cosign:v2.2.1 \
+            verify-blob --key cosign.pub --bundle verified.sigstore.json verified.md
+
+      - name: Fix the permissions of the verified.sigstore.json bundle
+        run: |
+          ls -la verified.sigstore.json
+          ls -la cosign.pub
+
+          chmod +777 verified.sigstore.json
+
+          ls -la verified.sigstore.json
+          ls -la cosign.pub
+
+      - name: Prepare the demo changes to be pushed for the verification PR
+        run: |
+          echo "Copy the verification to the demo dir"
+          cp verified.sigstore.json demo-verify/verified.sigstore.json
+
+          echo "Copy the verified file to the demo dir"
+          cp verified.md demo-verify/verified.md
+
+      - name: Upload public key as artifact for verification job
+        uses: actions/upload-artifact@v3
+        with:
+          name: cosign-verification
+          path: |
+            verified.sigstore.json
+            cosign.pub
+
+      - name: Update all the workflow files with the PR branch
+        working-directory: demo-verify
+        run: |
+          echo "Override the @main from the workflows in the demo repo, that points to this, using the PR"
+          echo "Make a PR against ${DEMO_DEFAULT_BRANCH}"
+          find .github/workflows -type f \( -name '*.yml' -o -name '*.yaml' \) -print0 | xargs -0 -r -n 1 -I {} sed -i -E '/^[[:space:]]*uses:/ s|@main|@${{ env.VERIFICATION_BRANCH_NAME }}|g' {}
+
+      - name: Setup the branch by deleting if one exists
+        working-directory: demo-verify
+        run: |
+          echo "Just delete the branch ${{ env.VERIFICATION_BRANCH_NAME }} if it exists... Also to not fail the commit push" 
+          git push origin :${{ env.VERIFICATION_BRANCH_NAME }} || true
+
+      - name: Push the updates to the branch
+        uses: stefanzweifel/git-auto-commit-action@v5.1.0
+        id: github-commit
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+        with:
+          branch: ${{ env.VERIFICATION_BRANCH_NAME }}
+          repository: demo-verify
+          create_branch: true
+          file_pattern: 'verified.sigstore.json .github/workflows/*.y*ml'
+          commit_user_name: ${{ env.COMMITTER_NAME }}
+          commit_user_email: ${{ env.COMMITTER_EMAIL }}
+          commit_author: ${{ env.COMMITTER_NAME }} <${{ env.COMMITTER_EMAIL }}>
+          commit_message: 🔑 Updated cosign workflow verification bundle 
+
+      - name: Create Pull Request for the verification
+        if: steps.github-commit.outputs.changes_detected == 'true'
+        id: pullrequest
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+          script: |
+            const fullRepo = "${{ env.VERIFY_REPO }}";
+            const owner = fullRepo.split("/")[0];
+            const repo  = fullRepo.split("/")[1];
+            const head = '${{ env.VERIFICATION_BRANCH_NAME }}';
+            const base = '${{ env.DEMO_DEFAULT_BRANCH }}';
+            const title = '🔑 Automated PR for Vionix Workflow Verification';
+            let body = '# 🔑 Verification\n';
+            body += '* PR with cosign verification';
+
+            try {
+              const { data: pullRequest } = await github.rest.pulls.create({
+                  owner,
+                  repo,
+                  title,
+                  head,
+                  base,
+                  body,
+                  draft: false // Set to true for a draft PR
+              });
+              console.log(`Pull Request created successfully! PR Number: ${pullRequest.number}`);
+
+              // Set outputs for use in subsequent steps
+              core.setOutput('pr_number', pullRequest.number);
+              core.setOutput('pr_url', pullRequest.html_url);
+              core.setOutput('pr_id', pullRequest.id);
+              core.setOutput('pr_commit', '${{ steps.github-commit.outputs.commit_hash }}');
+              core.setOutput('created', 'true');
+
+            } catch (error) {
+              console.error('Error creating Pull Request:', error);
+              core.setFailed(error.message);
+              core.setOutput('created', 'false');
+            }
+
+      - name: Update Workflow summary with PR to be created
+        run: |
+          DEMO_LONG_PR_SHA=${{ steps.github-commit.outputs.commit_hash }}
+          DEMO_GIT_SHORT_SHA=${DEMO_LONG_PR_SHA:0:7}
+
+          echo "# 🎬 Demo Verification PR ${{ steps.pullrequest.outputs.pr_number }}" >> demo-pr-verify.md
+          echo "* Repository: ${{ github.server_url }}/${{ env.VERIFY_REPO }}" >> demo-pr-verify.md
+          echo "* PR: ${{ github.server_url }}/${{ env.VERIFY_REPO }}/pull/${{ steps.pullrequest.outputs.pr_number }}" >> demo-pr-verify.md
+          echo "* Build URL: Follow the PR for details" >> demo-pr-verify.md
+          echo "* SHA: [${DEMO_GIT_SHORT_SHA}](${{ github.server_url }}/${{ env.VERIFY_REPO }}/commit/${DEMO_LONG_PR_SHA})" >> demo-pr-verify.md
+          echo "* Time: ${BUILD_DATE_TIME}" >> demo-pr-verify.md
+          echo "* Who: ${COMMITTER_NAME} <${COMMITTER_EMAIL}>" >> demo-pr-verify.md
+          echo "" >> demo-pr-verify.md
+          cat demo-pr-verify.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Wait until the PR ${{ steps.pullrequest.outputs.pr_number }} checks pass or fail
+        if: steps.github-commit.outputs.changes_detected == 'true' && steps.pullrequest.outputs.created == 'true'
+        uses: <your-org>/wait-for-status-checks@main
+        with:
+          # The remote repo to verify the PR checks in the provided branch
+          repository: ${{ env.VERIFY_REPO }}
+          # The token used to verify
+          token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+          # Branch or tag
+          ref: ${{ env.VERIFICATION_BRANCH_NAME }}
+          # Period in seconds to wait before first poll of GitHub Check Runs is 1 min
+          delay: 60
+          # Interval or period in seconds to poll GitHub Check Runs
+          interval: 5
+          # When to abort is 5 min
+          timeout: 300
+          # Regex match GitHub checks that should be ignored
+          #ignore_pattern:
+          # GitHub checks that should be ignored (default ignores the current job)
+          #ignore: 
+          # Regex match GitHub checks that should be watched
+          match_pattern: ${{ env.VERIFY_REPO_PR_CHECKS_LIST }}
+          # Comma-separated list of conclusion states that should be considered successful
+          success_conclusions: success,skipped
+          # Behavior when timeout is reached: fail (default), success
+          timeout_behavior: fail
+
+      - name: Close Pull Request without merging at ${{ steps.pullrequest.outputs.pr_url }}
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+          script: |
+            const fullRepo = "${{ env.VERIFY_REPO }}";
+            const owner = fullRepo.split("/")[0];
+            const repo  = fullRepo.split("/")[1];
+            const prNumber = ${{ steps.pullrequest.outputs.pr_number }};
+
+            if (!prNumber) {
+              console.log('PR number not found, skipping closure.');
+              return;
+            }
+
+            await github.rest.pulls.update({
+              owner,
+              repo,
+              pull_number: ${{ steps.pullrequest.outputs.pr_number }},
+              state: 'closed' // Set the state to 'closed'
+            });
+
+            console.log(`Pull Request #${prNumber} closed successfully without merging.`);
+
+      - name: Tear down the tests by deleting the verify branch 
+        working-directory: demo-verify
+        run: |
+          echo "Just delete the branch ${{ env.VERIFICATION_BRANCH_NAME }} from the PR" 
+          git push origin :${{ env.VERIFICATION_BRANCH_NAME }} || true
+
+  # report:
+  #   name: 📢 notify
+  #   # https://stackoverflow.com/questions/63148639/create-dependencies-between-jobs-in-github-actions/63148947#63148947
+  #   # https://github.community/t/sharing-a-variable-between-jobs/16967/14
+  #   runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+
+  #   # https://stackoverflow.com/questions/58858429/how-to-run-a-github-actions-step-even-if-the-previous-step-fails-while-still-f/58859404#58859404
+  #   if: ${{ always() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' || github.ref_type == 'tag') }}
+
+  #   # https://github.com/github-community/community/discussions/15452#discussioncomment-2668767
+  #   #continue-on-error: true
+
+  #   needs: [code, build, deploy]
+
+  #   # providing permissions
+  #   permissions:
+  #     # Used for identity the github status results
+  #     # https://github.com/technote-space/workflow-conclusion-action/issues/122
+  #     contents: read
+  #     # https://docs.github.com/en/rest/actions/workflow-jobs?apiVersion=2022-11-28#list-jobs-for-a-workflow-run
+  #     actions: read
+
+  #   steps:
+  #     # run this action to get the workflow conclusion, if any of the previous jobs failed, it will fail the whole workflow
+  #     # You can get the conclusion via env (env.WORKFLOW_CONCLUSION)
+  #     - uses: technote-space/workflow-conclusion-action@v3.0.3
+
+  #     - name: Slack Notification of successful build of https://<git-host>/${{ github.repository }}@${{ github.ref }}
+  #       uses: wearerequired/slack-messaging-action@v3.0.0
+  #       # Populated by technote-space-workflow-conclusion-action above
+  #       # # neutral, success, skipped, cancelled, timed_out, action_required, failure
+  #       if: ${{ env.WORKFLOW_CONCLUSION == 'success' }}
+  #       with:
+  #         bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
+  #         channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
+  #         payload: >-
+  #           {
+  #               "text": ":github_octocat: *${{ github.repository }}* :firework-2: *CD Passed* :viasat-signal-animated-transparent: \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",
+  #               "attachments": [
+  #                   {
+  #                       "color": "warning",
+  #                       "fields": [
+  #                           {
+  #                             "title": "#️⃣ Revision",
+  #                             "value": "<https://<git-host>/${{ github.repository }}/commit/${{needs.code.outputs.gitShortSha}}|${{needs.code.outputs.gitShortSha}}>",
+  #                             "short": true
+  #                           },
+  #                           {
+  #                             "title": "🌿 Branch",
+  #                             "value": "<https://<git-host>/${{ github.repository }}/tree/${{needs.code.outputs.defaultDockerImageBranchTag}}|${{needs.code.outputs.defaultDockerImageBranchTag}}>",
+  #                             "short": true
+  #                           },
+  #                           {
+  #                             "title": "👤 Author",
+  #                             "value": "<${{ github.event.sender.html_url }}|${{needs.code.outputs.committerName}}, ${{needs.code.outputs.committerEmail}}>",
+  #                             "short": true
+  #                           },
+  #                           {
+  #                             "title": "🚀 deploy Job",
+  #                             "value": "<https://<git-host>/${{ github.repository }}/actions/runs/${{github.run_id}}|${{github.run_id}}>",
+  #                             "short": true
+  #                           },
+  #                           {
+  #                             "title": ":artfactory: Repository",
+  #                             "value": "<https://<artifactory-host>/ui/repos/tree/General/${{needs.deploy.outputs.repository}}|${{needs.deploy.outputs.repository}}>",
+  #                             "short": true
+  #                           }
+  #                       ],
+  #                       "footer": "<${{needs.code.outputs.githubActionJobUrl}}>"
+  #                   }
+  #               ]
+  #           }
+
+  #     - name: Slack Notification build failure of https://<git-host>/${{ github.repository }}@${{ github.ref }}
+  #       uses: wearerequired/slack-messaging-action@v3.0.0
+
+  #       # Populated by technote-space-workflow-conclusion-action above
+  #       # # neutral, success, skipped, cancelled, timed_out, action_required, failure
+  #       if: ${{ env.WORKFLOW_CONCLUSION == 'failure' }}
+  #       with:
+  #         bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
+  #         channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
+  #         payload: >-
+  #           {
+  #               "text": ":github_octocat: *${{ github.repository }}* :tire-fire: *CD Failed* :viasat-signal-animated-transparent: \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",
+  #               "attachments": [
+  #                   {
+  #                       "color": "failure",
+  #                       "fields": [
+  #                           {
+  #                             "title": "#️⃣ Revision",
+  #                             "value": "<https://<git-host>/${{ github.repository }}/commit/${{needs.code.outputs.gitShortSha}}|${{needs.code.outputs.gitShortSha}}>",
+  #                             "short": true
+  #                           },
+  #                           {
+  #                             "title": "🌿 Branch",
+  #                             "value": "<https://<git-host>/${{ github.repository }}/tree/${{needs.code.outputs.defaultDockerImageBranchTag}}|${{needs.code.outputs.defaultDockerImageBranchTag}}>",
+  #                             "short": true
+  #                           },
+  #                           {
+  #                             "title": "👤 Author",
+  #                             "value": "<${{ github.event.sender.html_url }}|${{needs.code.outputs.committerName}}, ${{needs.code.outputs.committerEmail}}>",
+  #                             "short": true
+  #                           },
+  #                           {
+  #                             "title": "🚀 deploy Job",
+  #                             "value": "<https://<git-host>/${{ github.repository }}/actions/runs/${{github.run_id}}|${{github.run_id}}>",
+  #                             "short": true
+  #                           },
+  #                           {
+  #                             "title": ":artfactory: Repository",
+  #                             "value": "<https://<artifactory-host>/ui/repos/tree/General/${{needs.deploy.outputs.repository}}|${{needs.deploy.outputs.repository}}>",
+  #                             "short": true
+  #                           }
+  #                       ],
+  #                       "footer": "<${{needs.code.outputs.githubActionJobUrl}}>"
+  #                   }
+  #               ]
+  #           }

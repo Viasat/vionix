@@ -1,0 +1,310 @@
+name: slack-updated-mirror
+description: Send a slack notification to the github-actions channel thread with updates of the tags and branches fetched
+inputs:
+  github-token:
+    description: The token to write to the repo
+    required: true
+  mirror-repo-name:
+    description: The ORG/REPO name of the mirror record 
+    required: true
+  synched-branches:
+    description: The list of branches in Json format
+    required: true
+  synched-tags:
+    description: The list of tags in Json format
+    required: true
+  slack-token:
+    description: The token to send messages to mirror threads
+    required: true
+  slack-domain:
+    description: The slack server to send notifications to
+    default: viasat.slack.com
+    required: false
+  slack-channel:
+    description: Slack channel for communication
+    required: false
+    default: <slack-channel-id>     # <slack-channel-id> #github-actions
+  output-dir:
+    description: "Directory where generated Markdown files will be written"
+    required: false
+    default: mirrors/github.com
+  record-file-name:
+    description: The name of the repository of the org for mirroring
+    required: false
+    default: mirrors.yaml
+  vice-ldap-username:
+    description: "The Viasat Vice API username of ldap"
+    required: true
+  vice-ldap-password:
+    description: "The Viasat Vice API password of ldap"
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Processing tags
+      shell: bash
+      run: | 
+        echo "# 🔄 Pubishing the following Updates" >> $GITHUB_STEP_SUMMARY
+
+    - name: Received Updated Branches
+      if: inputs.synched-branches != ''
+      shell: bash
+      run: |
+        echo "* Synced Updated Branches"  >> $GITHUB_STEP_SUMMARY
+        echo '```json' >> $GITHUB_STEP_SUMMARY
+        echo '${{ inputs.synched-branches }}' | jq >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+
+    - name: Received Updated Branches
+      if: inputs.synched-tags != ''
+      shell: bash
+      run: |
+        echo "* Synced Updated Tags"  >> $GITHUB_STEP_SUMMARY
+        echo '```json' >> $GITHUB_STEP_SUMMARY
+        echo '${{ inputs.synched-tags }}' | jq >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+
+    - name: Checkout repository
+      uses: actions/checkout@v4.2.2
+      with:
+        path: ${{ github.sha }}
+
+    - name: Load the record from ${{ inputs.record-file-name }} and prepare output
+      id: existing-mirror-record
+      uses: actions/github-script@v7
+      env: 
+        UPDATE_DIR: ${{ github.sha }}
+        MIRRORS_RECORD_FILE: ${{ inputs.record-file-name }}
+      with:
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+          const { execSync } = require('child_process');
+
+          // Build the respons obj for the runtime
+          const updatedBranchesJson = `${{ inputs.synched-branches }}`;
+          let updatedBranches = null;
+          if (updatedBranchesJson) {
+            updatedBranches = JSON.parse(updatedBranchesJson);
+          }
+          let updatedBranchesSet = [];
+          if (updatedBranches && updatedBranches.updateRecord && updatedBranches.updateRecord.length > 0) {
+            for (const branch of updatedBranches.updateRecord) {
+              if (branch.name == "HEAD") {
+                continue;
+              }
+              const branchUrl = `${{ github.server_url }}/${{ inputs.mirror-repo-name }}/tree/${branch.name}`;
+              const branchValue = `:branch: ${branch.name} at ${branch.sha.substring(0, 7)}`;
+              updatedBranchesSet.push(`<${branchUrl}|${branchValue}>`);
+            }
+
+            // comes in as "2d81f426793b077eee31d27ef9f6b38a23b1f0aa/mirrors/github.com/suzuki-shunsuke/pinact-action/UPSTREAM_UPDATES.md"
+            const updateDocName = `${updatedBranches.updatedMetadataFilePath.substring(updatedBranches.updatedMetadataFilePath.indexOf("mirrors/"))}`;
+            const docsUrl = `<${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/${updateDocName}|UPSTREAM_UPDATES.md>`
+            core.setOutput("branches-updates-doc-url", docsUrl);
+            core.setOutput("branches-updates-list", updatedBranchesSet.join(", "));
+
+          } else {
+            core.setOutput("branches-updates-doc-url", `Up-to-date!`);
+            core.setOutput("branches-updates-list", `Up-to-date!`);
+          }
+
+          // Just make sure that the values are captured correctly and use a backticket
+          const updatedTagsJson = `${{ inputs.synched-tags }}`;
+          let updatedTags = null;
+          if (updatedTagsJson) {
+            updatedTags = JSON.parse(updatedTagsJson);
+          }
+
+          let updatedTagsSet = [];
+          if (updatedTags && updatedTags.updatedMetadataFilePath && updatedTags.updateRecord && updatedTags.updateRecord.length > 0) {
+            for (const tag of updatedTags.updateRecord) {
+              const tagUrl = `${{ github.server_url }}/${{ inputs.mirror-repo-name }}/releases/tag/${tag.name}`;
+              const tagValue = `:label: ${tag.name} at ${tag.sha.substring(0, 7)}`;
+              updatedTagsSet.push(`<${tagUrl}|${tagValue}>`);
+            }
+
+            // comes in as "2d81f426793b077eee31d27ef9f6b38a23b1f0aa/mirrors/github.com/suzuki-shunsuke/pinact-action/UPSTREAM_UPDATES.md"
+            const updateDocName = `${updatedTags.updatedMetadataFilePath.substring(updatedTags.updatedMetadataFilePath.indexOf("mirrors/"))}`;
+            const docsUrl = `<${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/${updateDocName}|UPSTREAM_UPDATES.md>`
+            core.setOutput("tags-updates-doc-url", docsUrl);
+            core.setOutput("tags-updates-list", updatedTagsSet.join(", "));
+
+          } else {
+            core.setOutput("tags-updates-doc-url", `Up-to-date!`);
+            core.setOutput("tags-updates-list", `Up-to-date!`);
+          }
+
+          function loadMirrorByName() {
+            const mirrorsYamlPath = path.join(process.env.UPDATE_DIR, process.env.MIRRORS_RECORD_FILE);
+            try {
+                return execSync(`yq -o json '.mirrors[] | select(.name == "${{ inputs.mirror-repo-name }}")' "${mirrorsYamlPath}"`);
+                    
+            } catch (e) {
+                core.error(`Failed to load a mirror instance of 'name=${{ inputs.mirror-repo-name }}' in the records at ${mirrorsYamlPath} using yq: ${e}`);
+                return null;
+            }
+          }
+
+          const mirrorJson = loadMirrorByName();
+          const mirrorObj = JSON.parse(mirrorJson);
+
+          const teamName = mirrorObj.team.split("teams/")[1];
+          console.log(`Setting up the team name ${teamName}`);
+          core.setOutput("team-name", teamName);
+          core.setOutput("team-url", mirrorObj.team);
+
+          console.log(`Loaded the data for the mirror name '${{ inputs.mirror-repo-name }}': ${JSON.stringify(mirrorObj)}`);
+          core.setOutput("json", JSON.stringify(mirrorObj));
+
+    - name: Parse the updated mirror record for the given Upstream URL ${{ inputs.upstream-url }}
+      id: mirror-record
+      shell: bash
+      env: 
+        EXISTING_RECORD_JSON: ${{ steps.existing-mirror-record.outputs.json }}
+      run: |
+        echo ${EXISTING_RECORD_JSON} | jq
+
+        # Extract fields using yq
+        name=$(echo ${EXISTING_RECORD_JSON} | jq -r '.name')
+        upstream=$(echo ${EXISTING_RECORD_JSON} | jq -r '.upstream')
+        requester=$(echo ${EXISTING_RECORD_JSON} | jq -r '.requester')
+        justification=$(echo ${EXISTING_RECORD_JSON} | jq -r '.justification')
+        team=$(echo ${EXISTING_RECORD_JSON} | jq -r '.team')
+        since=$(echo ${EXISTING_RECORD_JSON} | jq -r '.since')
+        marketplace=$(echo ${EXISTING_RECORD_JSON} | jq -r '.marketplace')
+        verified=$(echo ${EXISTING_RECORD_JSON} | jq -r '.verified')
+        ticket=$(echo ${EXISTING_RECORD_JSON} | jq -r '.ticket')
+        automation=$(echo ${EXISTING_RECORD_JSON} | jq -r '.automation')
+        notifications=$(echo ${EXISTING_RECORD_JSON} | jq -r '.notifications')
+
+        if [ "${marketplace}" == "null" ]; then
+          marketplace="Not published"
+        fi
+
+        echo "repository=${name}" >> $GITHUB_OUTPUT
+        echo "upstream=${upstream}" >> $GITHUB_OUTPUT
+        echo "requester=${requester}" >> $GITHUB_OUTPUT
+        echo "justification=${justification}" >> $GITHUB_OUTPUT
+        echo "team=${team}" >> $GITHUB_OUTPUT
+        echo "since=${since}" >> $GITHUB_OUTPUT
+        echo "marketplace=${marketplace}" >> $GITHUB_OUTPUT
+        echo "verified=${verified}" >> $GITHUB_OUTPUT
+        echo "ticket=${ticket}" >> $GITHUB_OUTPUT
+        echo "automation=${automation}" >> $GITHUB_OUTPUT
+        echo "notifications=${notifications}" >> $GITHUB_OUTPUT
+
+        UPSTREAM_ORG=$(echo "${upstream}" | awk -F'/' '{print $4}')
+        UPSTREAM_REPO=$(echo "${upstream}" | awk -F'/' '{print $5}' | sed 's/\.git$//')
+        SLACK_THREAD_ID=$(echo "${notifications}" | awk -F"/p" '{ print $2 }')
+        
+        echo "UPSTREAM_ORG=${UPSTREAM_ORG}" >> $GITHUB_OUTPUT
+        echo "UPSTREAM_REPO=${UPSTREAM_REPO}" >> $GITHUB_OUTPUT
+        echo "SLACK_THREAD_ID=${SLACK_THREAD_ID}" >> $GITHUB_OUTPUT
+
+    - name: Retrieve the requester email for the user ${{ steps.mirror-record.outputs.requester }}
+      id: owners-profile
+      shell: bash
+      env:
+        VICE_SA_USERNAME: ${{ inputs.vice-ldap-username }}
+        VICE_SA_PASSWORD: ${{ inputs.vice-ldap-password }}
+        REQUESTER_USERNAME: ${{ steps.mirror-record.outputs.requester }}
+      run: |
+        echo "Looking for the ${REQUESTER_USERNAME}'s email..."
+        USER_LDAP_EMAIL=$(curl -s -u "${VICE_SA_USERNAME}:${VICE_SA_PASSWORD}" https://<vice-api-host>/api/v1/users/${REQUESTER_USERNAME} | jq -r '.email' )
+        if [ -z "${USER_LDAP_EMAIL}" ]; then
+          echo "ERROR: Couldn't retrieve the user ${REQUESTER_USERNAME}'s email address from the Github username."
+          exit 1
+        fi
+        echo "Found the user's email for ${REQUESTER_USERNAME}: ${USER_LDAP_EMAIL}"
+        echo "email=${USER_LDAP_EMAIL}" >> $GITHUB_OUTPUT
+
+    - name: Add the message in the thread URL ${{ steps.mirror-record.outputs.notifications }}
+      uses: Viasat/vionix/actions/messaging/slack-notification@main
+      id: updated-slack-thread
+      if: ${{ steps.existing-mirror-record.outputs.tags-updates-doc-url != 'Up-to-date!' && steps.existing-mirror-record.outputs.tags-updates-list != 'Up-to-date!' }}
+      with:
+        channelId: ${{ inputs.slack-channel }}
+        slackBotToken: ${{ inputs.slack-token }}
+        # We need to provide email addresses so our library can do mentioning
+        # https://api.slack.com/reference/surfaces/formatting#mentioning-users
+        # Formatting https://api.slack.com/reference/messaging/attachments
+        payload: >-
+          {
+              "text": ":green-alert: *Updated Mirror Refs* ${{ steps.mirror-record.outputs.UPSTREAM_ORG }}/${{ steps.mirror-record.outputs.UPSTREAM_REPO }}",
+              "thread_ts": "${{ steps.mirror-record.outputs.SLACK_THREAD_ID }}",
+              "attachments": [
+                  {
+                      "color": "#B6B6B6",
+                      "fields": [
+                          {
+                            "title": "🪞 Mirror Repo",
+                            "value": "<${{ github.server_url }}/${{ steps.mirror-record.outputs.repository }}>",
+                            "short": false
+                          },
+                          {
+                            "title": "⬆️ Upstream Repo",
+                            "value": "<${{ steps.mirror-record.outputs.upstream }}>",
+                            "short": false
+                          },
+                          {
+                            "title": "🪵 Branches Updated",
+                            "value": "${{ steps.existing-mirror-record.outputs.branches-updates-doc-url }}",
+                            "short": false
+                          },
+                          {
+                            "title": "",
+                            "value": "${{ steps.existing-mirror-record.outputs.branches-updates-list }}",
+                            "short": false
+                          },
+                          {
+                            "title": "🏷️ Tags Updated",
+                            "value": "${{ steps.existing-mirror-record.outputs.tags-updates-doc-url }}",
+                            "short": true
+                          },
+                          {
+                            "title": "",
+                            "value": "${{ steps.existing-mirror-record.outputs.tags-updates-list }}",
+                            "short": true
+                          },
+                          {
+                            "title": "👤 Requester",
+                            "value": "${{ steps.owners-profile.outputs.email }}",
+                            "short": true
+                          },
+                          {
+                            "title": "👥 Admin Users",
+                            "value": "<${{ steps.existing-mirror-record.outputs.team-url }}|${{ steps.existing-mirror-record.outputs.team-name }}>",
+                            "short": true
+                          },
+                          {
+                            "title": "📜 Update Logs",
+                            "value": "<${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/${{ inputs.output-dir }}/${{ steps.mirror-record.outputs.UPSTREAM_ORG }}/${{ steps.mirror-record.outputs.UPSTREAM_REPO }}/UPSTREAM_UPDATES.md|${{ steps.mirror-record.outputs.UPSTREAM_ORG }}/${{ steps.mirror-record.outputs.UPSTREAM_REPO }}/UPSTREAM_UPDATES.md>",
+                            "short": true
+                          },
+                          {
+                            "title": "🔀 Automation",
+                            "value": "${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+                            "short": false
+                          },
+                         {
+                            "title": ":workingonit: Status",
+                            "value": "The Viasat Github Enterprise server repo ${{ inputs.mirror-repo-name }} has been updated with the Upstream. Make sure to verify the updates in the Update Logs with instructions on how to use the new versions!",
+                            "short": false
+                          }
+                      ],
+                      "footer": "🤖 Automated by Vionix DevSecOps Platform :viasat-signal-animated-transparent:"
+                  }
+              ]
+          }
+
+    - name: Show the slack thread notification as the automation summary
+      shell: bash
+      id: slack-thread-metadata
+      env:
+        SLACK_THREAD_URL: https://${{ inputs.slack-domain }}/archives/${{ inputs.slack-channel }}/p${{ steps.updated-slack-thread.outputs.messageId }}
+      run: |
+        echo "# 📣 Slack channel Notification" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "* Updated branches and/or tags in the thread ${SLACK_THREAD_URL}" >> $GITHUB_STEP_SUMMARY
+        echo "thread-url=${SLACK_THREAD_URL}" >> $GITHUB_OUTPUT

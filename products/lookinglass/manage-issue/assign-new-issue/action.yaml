@@ -1,0 +1,64 @@
+name: |
+  Assign new issue
+description: |
+  Selects a user from the current project
+inputs:
+  authentication:
+    description: Method to authenticate client; either 'app' or 'token'
+    required: false
+    default: token
+  github-token:
+    description: The token to write to the repo
+    required: true
+  lgtm-team:
+    description: The URL used for mirror
+    required: false
+    default: vionix-platform-engineers
+  team-assign-number:
+    description: number of users to assign
+    default: 1
+outputs:
+  assigned-username: 
+    description: 'username who got assigned the ticket'
+    value: ${{ steps.assign.outputs.username }}
+runs:
+  using: composite
+  steps:
+    - name: Add PR reaction that we are looking into it
+      shell: bash
+      run: |
+        curl -L -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/reactions \
+          -d '{"content":"eyes"}'
+
+    - name: Authenticate
+      id: authenticate
+      uses: Viasat/vionix/products/lookinglass/manage-repo/authenticate@main
+      with:
+        authentication: ${{ inputs.authentication }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Acknowledge
+      uses: actions/github-script@v6
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const body = `
+          @${context.actor} : Hey! Let's get this issue assigned to someone from the @${context.repo.owner}/${{ inputs.lgtm-team }} team while we validate the request.
+          `
+
+          github.rest.issues.createComment({
+            ...context.repo,
+            issue_number: context.issue.number,
+            body
+          })
+
+    - name: Auto-assign issue
+      uses: Viasat/pozil-auto-assign-issue@v1.4.0
+      with:
+        repo-token: ${{ steps.authenticate.outputs.token }}
+        teams: ${{ inputs.lgtm-team }}
+        numOfAssignee: ${{ inputs.team-assign-number }}

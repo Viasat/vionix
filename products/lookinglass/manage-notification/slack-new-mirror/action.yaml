@@ -1,0 +1,215 @@
+name: slack-new-mirror
+description: Send a slack notification to the github-actions channel and updates the record-file-name with the property notifications with the slack thread URL
+inputs:
+  github-token:
+    description: The token to write to the repo
+    required: true
+  upstream-url:
+    description: The URL of the github action mirrored
+    required: true
+  requester-username:
+    description: The username of the request
+    required: true
+  slack-token:
+    description: Token to submit slack messages
+    required: true
+  slack-domain:
+    description: The slack server to send notifications to
+    default: viasat.slack.com
+    required: false
+  slack-channel:
+    description: Slack channel for communication
+    required: false
+    default: <slack-channel-id>     # <slack-channel-id> #github-actions
+  output-dir:
+    description: "Directory where generated Markdown files will be written"
+    required: false
+    default: "mirrors/github.com"
+  record-file-name:
+    description: The name of the repository of the org for mirroring
+    required: false
+    default: mirrors.yaml
+  vice-ldap-username:
+    description: "The Viasat Vice API username of ldap"
+    required: true
+  vice-ldap-password:
+    description: "The Viasat Vice API password of ldap"
+    required: true
+
+outputs:
+  requester-email:
+    description: The requester email to use for slack communication
+    value: ${{ steps.owners-profile.outputs.email }}
+  slack-thread-id: 
+    description: The slack thread of the new mirror
+    value: ${{ steps.slack-thread.outputs.messageId }}
+  slack-thread-url: 
+    description: The slack thread of the new mirror
+    value: ${{ steps.slack-thread-metadata.outputs.thread-url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Retrieve the owner email
+      id: owners-profile
+      shell: bash
+      env:
+        VICE_SA_USERNAME: ${{ inputs.vice-ldap-username }}
+        VICE_SA_PASSWORD: ${{ inputs.vice-ldap-password }}
+      run: |
+        echo "Looking for the ${{ inputs.requester-username }}'s email..."
+        USER_LDAP_EMAIL=$(curl -s -u "${VICE_SA_USERNAME}:${VICE_SA_PASSWORD}" https://<vice-api-host>/api/v1/users/${{ inputs.requester-username }} | jq -r '.email' )
+        if [ -z "${USER_LDAP_EMAIL}" ]; then
+          echo "ERROR: Couldn't retrieve the user ${{ inputs.requester-username }}'s email address from the Github username."
+          exit 1
+        fi
+        echo "Found the user's email for ${{ inputs.requester-username }}: ${USER_LDAP_EMAIL}"
+        echo "email=${USER_LDAP_EMAIL}" >> $GITHUB_OUTPUT
+
+    - name: Parse the new mirror record for the given Upstream URL ${{ inputs.upstream-url }}
+      id: record
+      shell: bash
+      env: 
+        RECORDS_FILE: ${{ github.sha }}/${{ inputs.record-file-name }}
+      run: |
+        EXISTING_RECORD_JSON=$(yq -o json '.mirrors[] | select(.upstream == "${{ inputs.upstream-url }}")' ${RECORDS_FILE} | jq -c)
+        if [ -z "${EXISTING_RECORD_JSON}" ]; then
+          echo "There's no record by nane '${MIRROR_NAME}'"
+          exit 1
+        fi
+
+        echo ${EXISTING_RECORD_JSON} | jq
+
+        # Extract fields using yq
+        name=$(echo ${EXISTING_RECORD_JSON} | jq -r '.name')
+        upstream=$(echo ${EXISTING_RECORD_JSON} | jq -r '.upstream')
+        requester=$(echo ${EXISTING_RECORD_JSON} | jq -r '.requester')
+        justification=$(echo ${EXISTING_RECORD_JSON} | jq -r '.justification')
+        team=$(echo ${EXISTING_RECORD_JSON} | jq -r '.team')
+        since=$(echo ${EXISTING_RECORD_JSON} | jq -r '.since')
+        marketplace=$(echo ${EXISTING_RECORD_JSON} | jq -r '.marketplace')
+        usecase=$(echo ${EXISTING_RECORD_JSON} | jq -r '.usecase')
+        reasons=$(echo ${EXISTING_RECORD_JSON} | jq -r '.reasons | join(" ")')
+        verified=$(echo ${EXISTING_RECORD_JSON} | jq -r '.verified')
+        ticket=$(echo ${EXISTING_RECORD_JSON} | jq -r '.ticket')
+        automation=$(echo ${EXISTING_RECORD_JSON} | jq -r '.automation')
+
+        if [ "${marketplace}" == "null" ]; then
+          marketplace="Not published"
+        fi
+
+        ORG=$(echo "${upstream}" | awk -F'/' '{print $4}')
+        REPO=$(echo "${upstream}" | awk -F'/' '{print $5}' | sed 's/\.git$//')
+        TEAM_NAME=$(echo "${team}" | awk -F "/teams/" '{ print $2 }')
+
+        echo "repository=${name}" >> $GITHUB_OUTPUT
+        echo "upstream=${upstream}" >> $GITHUB_OUTPUT
+        echo "requester=${requester}" >> $GITHUB_OUTPUT
+        echo "justification=${justification}" >> $GITHUB_OUTPUT
+        echo "team=${team}" >> $GITHUB_OUTPUT
+        echo "TEAM_NAME=${TEAM_NAME}" >> $GITHUB_OUTPUT
+        echo "since=${since}" >> $GITHUB_OUTPUT
+        echo "marketplace=${marketplace}" >> $GITHUB_OUTPUT
+        echo "verified=${verified}" >> $GITHUB_OUTPUT
+        echo "ticket=${ticket}" >> $GITHUB_OUTPUT
+        echo "automation=${automation}" >> $GITHUB_OUTPUT
+        echo "usecase=${usecase}" >> $GITHUB_OUTPUT
+        echo "reasons=${reasons}" >> $GITHUB_OUTPUT
+
+        echo "ORG_NAME=${ORG}" >> $GITHUB_OUTPUT
+        echo "REPO_NAME=${REPO}" >> $GITHUB_OUTPUT
+
+    - name: Start with the onboard thread message
+      id: slack-thread
+      uses: Viasat/vionix/actions/messaging/slack-notification@main
+      with:
+        channelId: ${{ inputs.slack-channel }}
+        slackBotToken: ${{ inputs.slack-token }}
+        # We need to provide email addresses so our library can do mentioning
+        # https://api.slack.com/reference/surfaces/formatting#mentioning-users
+        # Formatting https://api.slack.com/reference/messaging/attachments
+        payload: >-
+          {
+              "text": ":github_actions: *New Github Action Mirror* ${{ steps.record.outputs.ORG_NAME }}/${{ steps.record.outputs.REPO_NAME }} :github_octocat:",
+              "attachments": [
+                  {
+                      "color": "#B6B6B6",
+                      "fields": [
+                          {
+                            "title": "🪞 Mirror Repo",
+                            "value": "<${{ github.server_url }}/${{ steps.record.outputs.repository }}>",
+                            "short": false
+                          },
+                          {
+                            "title": "⬆️ Upstream Repo",
+                            "value": "<${{ steps.record.outputs.upstream }}>",
+                            "short": false
+                          },
+                          {
+                            "title": "🏪 Marketplace ☑️ Verified ${{ steps.record.outputs.verified }}",
+                            "value": "<${{ steps.record.outputs.marketplace }}>",
+                            "short": false
+                          },
+                          {
+                            "title": "👤 Requester",
+                            "value": "${{ steps.owners-profile.outputs.email }}",
+                            "short": true
+                          },
+                          {
+                            "title": "🎫 Ticket",
+                            "value": "<${{ steps.record.outputs.ticket }}|#${{ github.event.issue.number }}>",
+                            "short": true
+                          },
+                          {
+                            "title": "👥 Team",
+                            "value": "<${{ steps.record.outputs.team }}|${{ steps.record.outputs.TEAM_NAME }}>",
+                            "short": true
+                          },
+                          {
+                            "title": ":github-logo: CODEOWNERS",
+                            "value": "<${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/.github/CODEOWNERS|.github/CODEOWNERS>",
+                            "short": true
+                          },
+                          {
+                            "title": "🔀 Automation",
+                            "value": "<${{ steps.record.outputs.automation }}>",
+                            "short": false
+                          },
+                         {
+                            "title": ":workingonit: Status",
+                            "value": "The github action was mirrored from Github.com to Viasat Github Enterprise server at ${{ github.server_url }} and this is its requester and users thread. The requester presented the following justification:\n```${{ steps.record.outputs.justification }}```",
+                            "short": false
+                          },
+                          {
+                            "title": "💡 Requester Reason(s)",
+                            "value": "${{ steps.owners-profile.outputs.reasons }}",
+                            "short": false
+                          }
+                      ],
+                      "footer": "🤖 Automated by Vionix DevSecOps Platform :viasat-signal-animated-transparent:"
+                  }
+              ]
+          }
+
+    - name: Show the slack thread notification as the automation summary
+      shell: bash
+      id: slack-thread-metadata
+      env:
+        SLACK_THREAD_URL: https://${{ inputs.slack-domain }}/archives/${{ inputs.slack-channel }}/p${{ steps.slack-thread.outputs.messageId }}"
+      run: |
+        echo "# 📣 Slack channel Notification" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "* Make sure to keep up-to-date on this Github Actions events at ${SLACK_THREAD_URL}" >> $GITHUB_STEP_SUMMARY
+        echo "thread-url=${SLACK_THREAD_URL}" >> $GITHUB_OUTPUT
+
+    - name: Show the slack thread notification as comment in issue
+      shell: bash
+      env:
+        SLACK_THREAD_URL: ${{ steps.slack-thread-metadata.outputs.thread-url }}
+      run: |
+        curl -L -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments \
+          -d "{\"body\":\"# 📣 Slack channel Notification\n* Make sure to keep up-to-date on this Github Actions events at ${SLACK_THREAD_URL}\"}"

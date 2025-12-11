@@ -1,0 +1,72 @@
+name: vionix-github-actions-mermaid-diagram
+run-name: Fetching PR information of ${{ inputs.github-repo-url }}
+on:
+  workflow_dispatch:
+    inputs:
+      github-repo-url:
+        description: The API server where the given github org-repo is located
+        required: true
+        type: string
+      ref:
+        description: the ref to load the API from. When not provided, the default branch is used
+        required: false
+        type: string
+      github-token:
+        description: The token to use for testing
+        required: false
+        type: string
+jobs:
+  diagram:
+    runs-on: vionix
+    name: 🔎 diagram
+    steps:
+      - name: Use one secret or the other
+        id: secret-handler
+        run: |
+          if [ -n "${{ inputs.github-token }}" ]; then
+            SECRET_TO_USE="${{ inputs.github-token }}"
+          else
+            SECRET_TO_USE="${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}"
+          fi
+          echo "GH_TOKEN=${SECRET_TO_USE}" >> $GITHUB_ENV
+
+      - name: Diagnose token 
+        run: | 
+          set -e 
+          curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/user 
+          curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/otto-de/sbom_auditor_action 
+
+      # github-script@v7 step that:
+      # - Accepts owner/repo (TARGET_ORG_REPO), optional ref (TARGET_REF), and optional GitHub API base URL (API_URL)
+      # - Resolves ref (default branch, tag, or sha) before fetching action.yml/yaml
+      # - Uses yq to parse YAML → JSON
+      # - Generates Mermaid diagram with clickable links using the repository server URL
+      # - Adds robust logging for 404/permission issues
+      #
+      # Inputs:
+      #   - TARGET_ORG_REPO: owner/repo (e.g., 8BitJonny/gh-get-current-pr)
+      #   - TARGET_REF: optional tag/sha/branch (if empty, we resolve to default_branch)
+      #   - API_URL: optional API base (e.g., https://api.github.com or GHES API URL)
+      #                     When provided and different from the preconfigured client, a read-only fallback via fetch() is used.
+      - name: Convert upstream action to Mermaid
+        id: action-diagram
+        uses: Viasat/vionix/actions/github/mermaid-diagrams/gh-action@main
+        with:
+          org-repo-url: ${{ inputs.github-repo-url }}
+          ref: ${{ inputs.ref }}
+          github-token: ${{ env.GH_TOKEN }}
+
+      - name: Show the diagram in the summary and save it
+        run: |
+          echo "# 🧩 Current Github action diagram " >> $GITHUB_STEP_SUMMARY
+          echo "* Here's how to get started with the inputs" >> $GITHUB_STEP_SUMMARY
+          echo '${{ steps.action-diagram.outputs.usage }}' >> $GITHUB_STEP_SUMMARY
+          echo "* Here's how to get started with the outputs" >> $GITHUB_STEP_SUMMARY
+          echo "* Diagram of the inputs and outputs" >> $GITHUB_STEP_SUMMARY
+          echo '${{ steps.action-diagram.outputs.reuse }}' >> $GITHUB_STEP_SUMMARY
+          echo '${{ steps.action-diagram.outputs.mermaid }}' >> $GITHUB_STEP_SUMMARY
+
+          echo '${{ steps.action-diagram.outputs.mermaid }}' > mermaid-diagram.md
+          echo "* Synced diagram"
+          cat mermaid-diagram.md
+          echo "Saved at mermaid-diagram.md"

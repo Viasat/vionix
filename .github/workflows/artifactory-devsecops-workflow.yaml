@@ -171,7 +171,6 @@ jobs:
       gitopsDeployTargetRegion: ${{steps.set_base_values.outputs.gitopsDeployTargetRegion}}
       gitopsDeployTargetType: ${{steps.set_base_values.outputs.gitopsDeployTargetType}}
       gitopsDeployVersion: ${{steps.set_base_values.outputs.gitopsDeployVersion}}
-      slackMessageId: ${{steps.slack.outputs.message_id}}
 
     steps:
       - name: Provided input to the app
@@ -205,7 +204,7 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
 
       - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 0
 
@@ -252,49 +251,6 @@ jobs:
         run: |
           echo "ARTIFACTORY_ARTIFACTS_VERSION=${{ github.ref_name }}" >> $GITHUB_ENV
 
-      # only setup deployment when the deployment object is provided
-      - name: Setup default deployment properties for all releases
-        if: ${{ inputs.gitops-deploy-workflow != '' }}
-        run: |
-          GITOPS_WORKFLOW='${{ inputs.gitops-deploy-workflow }}'
-          echo "deploy_workflow=${GITOPS_WORKFLOW}"
-          GITOPS_TARGET_REPO=$(echo ${GITOPS_WORKFLOW} | jq -r '.target.repo')
-          GITOPS_TARGET_REPO_BRANCH=$(echo ${GITOPS_WORKFLOW} | jq -r '.target.ref')
-          GITOPS_TARGET_PROVIDER=$(echo ${GITOPS_WORKFLOW} | jq -r '.cluster.provider')
-          GITOPS_TARGET_REGION=$(echo ${GITOPS_WORKFLOW} | jq -r '.cluster.region')
-          GITOPS_TARGET_TYPE=$(echo ${GITOPS_WORKFLOW} | jq -r '.cluster.type')
-          echo "GITOPS_TARGET_REPO=${GITOPS_TARGET_REPO}" >> $GITHUB_ENV
-          echo "GITOPS_TARGET_REPO_BRANCH=${GITOPS_TARGET_REPO_BRANCH}" >> $GITHUB_ENV
-          echo "GITOPS_TARGET_PROVIDER=${GITOPS_TARGET_PROVIDER}" >> $GITHUB_ENV
-          echo "GITOPS_TARGET_REGION=${GITOPS_TARGET_REGION}" >> $GITHUB_ENV
-          echo "GITOPS_TARGET_TYPE=${GITOPS_TARGET_TYPE}" >> $GITHUB_ENV
-          
-      # Execute for DEV and STG
-      - name: Setup deployment properties for branch
-        if: ${{ inputs.gitops-deploy-workflow != '' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop') }}
-        run: |
-          GITOPS_WORKFLOW='${{ inputs.gitops-deploy-workflow }}'
-          echo "deploy_workflow=${GITOPS_WORKFLOW}"
-          GITOPS_TARGET_ENV=$(echo ${GITOPS_WORKFLOW} | jq -r --arg branch ${GITHUB_REF_NAME} '.envs[$branch].env')
-          GITOPS_TARGET_SEGMENT=$(echo ${GITOPS_WORKFLOW} | jq -r --arg branch ${GITHUB_REF_NAME} '.envs[$branch].segment')
-          GITOPS_TARGET_URL=$(echo ${GITOPS_WORKFLOW} | jq -r --arg branch ${GITHUB_REF_NAME} '.envs[$branch].url')
-          echo "GITOPS_TARGET_ENV=${GITOPS_TARGET_ENV}" >> $GITHUB_ENV
-          echo "GITOPS_TARGET_SEGMENT=${GITOPS_TARGET_SEGMENT}" >> $GITHUB_ENV
-          echo "GITOPS_TARGET_URL=${GITOPS_TARGET_URL}" >> $GITHUB_ENV
-
-      # Execute for the PRD TAGs
-      - name: Setup deployment properties for tag
-        if: ${{ inputs.gitops-deploy-workflow != '' && github.ref_type == 'tag' }}
-        run: |
-          GITOPS_WORKFLOW='${{ inputs.gitops-deploy-workflow }}'
-          echo "deploy_workflow=${GITOPS_WORKFLOW}"
-          GITOPS_TARGET_ENV=$(echo ${GITOPS_WORKFLOW} | jq -r --arg branch ${GITHUB_REF_NAME} '.envs.tag.env')
-          GITOPS_TARGET_SEGMENT=$(echo ${GITOPS_WORKFLOW} | jq -r --arg branch ${GITHUB_REF_NAME} '.envs.tag.segment')
-          GITOPS_TARGET_URL=$(echo ${GITOPS_WORKFLOW} | jq -r --arg branch ${GITHUB_REF_NAME} '.envs.tag.url')
-          echo "GITOPS_TARGET_ENV=${GITOPS_TARGET_ENV}" >> $GITHUB_ENV
-          echo "GITOPS_TARGET_SEGMENT=${GITOPS_TARGET_SEGMENT}" >> $GITHUB_ENV
-          echo "GITOPS_TARGET_URL=${GITOPS_TARGET_URL}" >> $GITHUB_ENV
-
       - name: Setting values
         id: set_base_values
         run: |
@@ -325,39 +281,6 @@ jobs:
           echo "gitopsDeployTargetRegion=$GITOPS_TARGET_REGION" >> $GITHUB_OUTPUT
           echo "gitopsDeployTargetType=$GITOPS_TARGET_TYPE" >> $GITHUB_OUTPUT
           echo "gitopsDeployVersion=$ARTIFACTORY_ARTIFACTS_VERSION" >> $GITHUB_OUTPUT
-
-      # https://docs.github.com/en/actions/learn-github-actions/contexts#example-printing-context-information-to-the-log
-      # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-      - name: Annotate Job with current information
-        if: ${{ inputs.gitops-deploy-workflow != '' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' || github.ref_type == 'tag') }}
-        run: |
-          echo "```json" >> $GITHUB_STEP_SUMMARY
-          for JSON_LINE in "${{ toJSON(steps.set_base_values.outputs) }}"; do
-            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
-          done
-          echo "```" >> $GITHUB_STEP_SUMMARY
-          echo "## :page_facing_up: Metadata output" >> $GITHUB_STEP_SUMMARY
-          echo "# :building_construction: Deployment Plan" >> $GITHUB_STEP_SUMMARY
-          echo "* :octocat: Deploy repo: ${GITOPS_TARGET_REPO}" >> $GITHUB_STEP_SUMMARY
-          echo "* :herb: Deploy repo branch: ${GITOPS_TARGET_REPO_BRANCH}" >> $GITHUB_STEP_SUMMARY
-          echo "* :cloud: Provider: ${GITOPS_TARGET_PROVIDER}" >> $GITHUB_STEP_SUMMARY
-          echo "* :world_map: Region: ${GITOPS_TARGET_REGION}" >> $GITHUB_STEP_SUMMARY
-          echo "* :compass: Segment: ${GITOPS_TARGET_SEGMENT}" >> $GITHUB_STEP_SUMMARY
-          echo "* :ice_cube: Type: ${GITOPS_TARGET_TYPE}" >> $GITHUB_STEP_SUMMARY
-          echo "* :canoe: Env: ${GITOPS_TARGET_ENV}" >> $GITHUB_STEP_SUMMARY
-          echo "* :link: Env Url: ${GITOPS_TARGET_URL}" >> $GITHUB_STEP_SUMMARY
-
-      - name: Annotate Job with current information
-        if: ${{ inputs.gitops-deploy-workflow != '' && github.ref_type == 'branch' }}
-        run: |
-          echo "* :bookmark: App Version: ${ARTIFACTORY_ARTIFACTS_VERSION}" >> $GITHUB_STEP_SUMMARY
-
-      # https://docs.github.com/en/actions/learn-github-actions/contexts#example-printing-context-information-to-the-log
-      # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-      - name: Annotate Job with current information
-        if: ${{ inputs.gitops-deploy-workflow != '' && github.ref_type == 'tag' }}
-        run: |
-          echo "* :bookmark: App Version: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
 
       - name: Annotate Job with notification status
         run: |
@@ -390,7 +313,7 @@ jobs:
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 1
 
@@ -504,7 +427,7 @@ jobs:
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
         # Only run the builds when building either DEV or STG
         if: ${{ github.ref_type == 'branch' && inputs.docker-build-mode == 'parallel' }}
-        uses: Viasat/docker-setup-buildx-action@v4.2.0
+        uses: Viasat/docker-setup-buildx-action@v3.8.0
         with:
           endpoint: builders-context
 
@@ -552,7 +475,7 @@ jobs:
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
         if: ${{ github.ref_type == 'branch' }}
-        uses: Viasat/docker-login-action@v2.2.0
+        uses: Viasat/docker-login-action@v3.3.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -572,7 +495,7 @@ jobs:
         # Only run the builds when building either DEV or STG
         if: ${{ github.ref_type == 'branch' && inputs.docker-build-mode == 'parallel' }}
         id: docker-bake
-        uses: Viasat/docker-bake-action@v2.2.0
+        uses: Viasat/docker-bake-action@v5.11.0
         with:
           push: true
           # https://github.com/docker/bake-action/pull/76
@@ -593,11 +516,10 @@ jobs:
             ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.tags=${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
             ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.cache-from=type=registry,ref=${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:gha-cache
             ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.cache-to=type=registry,mode=max,ref=${{steps.set_docker_image_settings.outputs.defaultDockerImageRepo}}:gha-cache
-            ${{steps.set_docker_image_settings.outputs.defaultDockerService}}.platform=${{ inputs.docker-build-platforms }}
 
       # TODO: since we are using self-hosted, the docker image is saved in the same host
       # https://docs.docker.com/engine/reference/commandline/buildx_bake/
-      - name: Build Docker Image in mode ${{ inputs.inputs.docker-build-mode }}
+      - name: Build Docker Image in mode ${{ inputs.docker-build-mode }}
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
         # Only run the builds when building either DEV or STG
         if: ${{ github.ref_type == 'branch' && inputs.docker-build-mode != 'parallel' }}
@@ -639,7 +561,7 @@ jobs:
     steps:
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 1
 
@@ -670,7 +592,7 @@ jobs:
           echo "ORIGINAL_DOCKER_IMAGE_TAG=${{ needs.code.outputs.gitopsDeployVersion }}" >> $GITHUB_ENV
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v2.2.0
+        uses: Viasat/docker-login-action@v3.3.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -683,25 +605,6 @@ jobs:
           docker pull ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
           echo "Current images"
           docker image ls -a
-
-      - name: Pull built docker-image on Tag
-        # However, when we are processing a release, we might be waiting on the build of the merge so, we need to wait
-        if: ${{ github.ref_type == 'tag' }}
-        run: |
-          IMAGE=${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
-          attempt=0
-          total=$(( ${{ inputs.docker-compose-releases-wait-for-build }} / 10 ))
-          while ! docker pull $IMAGE; do
-            if [ $attempt -gt 0 ]; then
-              echo "Image not found, retrying in 10 seconds after $attempt/${total} attempts..."
-            fi
-            attempt=$((attempt+1))
-            if [ $attempt -eq ${total} ]; then
-              echo "Image not found after ${total} seconds, exiting..."
-              exit 1
-            fi
-            sleep 10
-          done
 
       - name: Set additional envs to docker compose build execution
         id: artifactory-settings
@@ -741,7 +644,7 @@ jobs:
 
      # TODO: since we are using self-hosted, the docker image is saved in the same host
       # https://docs.docker.com/engine/reference/commandline/buildx_bake/
-      - name: Execute the deployment of artifacts declared using mode ${{ inputs.inputs.docker-build-mode }}
+      - name: Execute the deployment of artifacts declared using mode ${{ inputs.docker-build-mode }}
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
         # Only run the builds when building either DEV or STG
         run: |
@@ -772,17 +675,16 @@ jobs:
     steps:
       # run this action to get the workflow conclusion, if any of the previous jobs failed, it will fail the whole workflow
       # You can get the conclusion via env (env.WORKFLOW_CONCLUSION)
-      - uses: technote-space/workflow-conclusion-action@v3.0.1
+      - uses: technote-space/workflow-conclusion-action@v3.0.3
 
       - name: Slack Notification of successful build of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-        uses: wearerequired/slack-messaging-action@v2.0.2
+        uses: wearerequired/slack-messaging-action@v3.0.0
         # Populated by technote-space-workflow-conclusion-action above
         # # neutral, success, skipped, cancelled, timed_out, action_required, failure
         if: ${{ env.WORKFLOW_CONCLUSION == 'success' }}
         with:
           bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
           channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
-          message_id: ${{ needs.code.outputs.slackMessageId }} # Updates existing message from the first step.
           payload: >-
             {
                 "text": ":github_octocat: *${{ github.repository }}* :firework-2: *CD Passed* :viasat-signal-animated-transparent: \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",
@@ -822,7 +724,7 @@ jobs:
             }
 
       - name: Slack Notification build failure of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-        uses: wearerequired/slack-messaging-action@v2.0.2
+        uses: wearerequired/slack-messaging-action@v3.0.0
 
         # Populated by technote-space-workflow-conclusion-action above
         # # neutral, success, skipped, cancelled, timed_out, action_required, failure
@@ -830,7 +732,6 @@ jobs:
         with:
           bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
           channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}
-          message_id: ${{ needs.code.outputs.slackMessageId }} # Updates existing message from the first step.
           payload: >-
             {
                 "text": ":github_octocat: *${{ github.repository }}* :tire-fire: *CD Failed* :viasat-signal-animated-transparent: \n <https://<git-host>/${{ github.repository }}|${{ github.repository }}>",

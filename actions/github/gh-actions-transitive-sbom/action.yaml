@@ -1,0 +1,1018 @@
+name: '🔐 Transitive SBOM Generator'
+description: 'Generate transitive Software Bill of Materials for GitHub Actions and Workflows'
+author: 'marcello.desales@example.com'
+
+inputs:
+  repository:
+    description: 'Repository in format "org/repo" or full URL (defaults to current repo)'
+    required: false
+    default: ''
+  ref:
+    description: 'Git ref (branch, tag, or SHA).  Defaults to repository default branch'
+    required: false
+    default: ''
+  token:
+    description: 'GitHub token for authentication'
+    required: true
+  target_workflow:
+    description: 'Specific workflow file to analyze from . github/workflows/'
+    required: false
+    default: ''
+  target_action:
+    description: 'Specific action. yml or action.yaml file path from any directory'
+    required: false
+    default: ''
+
+outputs:
+  sbom-output-dir:
+    description: 'Directory path containing all generated SBOM files'
+    value: ${{ steps.sbom.outputs. sbom-output-dir }}
+  sbom-files:
+    description: 'JSON array of all generated SBOM files'
+    value: ${{ steps.sbom. outputs.sbom-files }}
+  sbom-json-files:
+    description: 'JSON array of generated JSON SBOM files'
+    value: ${{ steps.sbom.outputs.sbom-json-files }}
+  sbom-markdown-files:
+    description: 'JSON array of generated Markdown SBOM files'
+    value: ${{ steps.sbom.outputs.sbom-markdown-files }}
+  repository:
+    description: 'Repository analyzed (owner/repo format)'
+    value: ${{ steps.sbom.outputs.repository }}
+  ref:
+    description: 'Git reference used for analysis'
+    value: ${{ steps.sbom.outputs. ref }}
+  ref-type:
+    description: 'Type of reference (tag, branch, or sha)'
+    value: ${{ steps.sbom.outputs.ref-type }}
+  sha:
+    description: 'Full commit SHA of the analyzed ref'
+    value: ${{ steps.sbom.outputs.sha }}
+  short-sha:
+    description: 'Short 7-character commit SHA'
+    value: ${{ steps.sbom.outputs.short-sha }}
+  server-url:
+    description: 'GitHub server URL'
+    value: ${{ steps.sbom.outputs.server-url }}
+  analysis-type:
+    description: 'Type of analysis performed (workflow or action)'
+    value: ${{ steps.sbom.outputs.analysis-type }}
+  total-actions:
+    description: 'Total number of GitHub Actions found'
+    value: ${{ steps.sbom.outputs.total-actions }}
+  total-dependencies:
+    description: 'Total number of dependencies'
+    value: ${{ steps. sbom.outputs.total-dependencies }}
+  total-docker-images:
+    description: 'Total number of Docker images referenced'
+    value: ${{ steps.sbom.outputs.total-docker-images }}
+  analysis-timestamp:
+    description: 'ISO 8601 timestamp when analysis was performed'
+    value: ${{ steps.sbom.outputs.analysis-timestamp }}
+  analysis-summary-json:
+    description: 'Complete analysis summary including all metadata as JSON'
+    value: ${{ steps.sbom.outputs.analysis-summary-json }}
+  mermaid-diagram:
+    description: 'Mermaid diagram of the dependency graph'
+    value: ${{ steps.sbom.outputs.mermaid-diagram }}
+
+runs:
+  using: 'composite'
+  steps:
+    # - name: Install dependencies
+    #   shell: bash
+    #   run: |
+    #     sudo apt-get update
+    #     sudo apt-get install -y jq curl
+    #     sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+    #     sudo chmod +x /usr/local/bin/yq
+    #     yq --version
+
+    - name: Generate SBOM using github-script
+      id: sbom
+      uses: actions/github-script@v7
+      env:
+        REPO_INPUT: ${{ inputs.repository }}
+        REF_INPUT: ${{ inputs.ref }}
+        TOKEN_INPUT: ${{ inputs.token }}
+        TARGET_WORKFLOW: ${{ inputs.target_workflow }}
+        TARGET_ACTION: ${{ inputs.target_action }}
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+          const crypto = require('crypto');
+          const { execSync } = require('child_process');
+
+          // ============================================
+          // Input Processing
+          // ============================================
+          let repoInput = process.env. REPO_INPUT || '${{ github.repository }}';
+          let refInput = process.env. REF_INPUT || '';
+          let tokenInput = process. env.TOKEN_INPUT || '${{ secrets.GITHUB_TOKEN }}';
+          let targetWorkflow = process.env.TARGET_WORKFLOW || '';
+          let targetAction = process. env.TARGET_ACTION || '';
+
+          // Parse repository URL/reference
+          let serverUrl = 'https://github.com';
+          let owner = '';
+          let repo = '';
+
+          if (repoInput.startsWith('http')) {
+            // Full URL provided
+            const urlMatch = repoInput.match(/https?:\/\/([^\/]+)\/(.*)/);
+            if (urlMatch) {
+              const host = urlMatch[1];
+              const pathParts = urlMatch[2].split('/');
+              owner = pathParts[0];
+              repo = pathParts[1];
+              serverUrl = `https://${host}`;
+            } else {
+              core.setFailed(`Invalid repository URL: ${repoInput}`);
+              return;
+            }
+          } else {
+            // org/repo format
+            const parts = repoInput.split('/');
+            if (parts.length === 2) {
+              owner = parts[0];
+              repo = parts[1];
+              serverUrl = '${{ github.server_url }}' || 'https://github.com';
+            } else {
+              core.setFailed(`Invalid repository format.  Use "org/repo" or full URL`);
+              return;
+            }
+          }
+
+          core.info(`📦 Repository: ${owner}/${repo}`);
+          core.info(`🔗 Server: ${serverUrl}`);
+          core.info(`🔑 Token: ${tokenInput ?  'provided' : 'using default GITHUB_TOKEN'}`);
+
+          // ============================================
+          // Resolve Default Branch and Ref
+          // ============================================
+          async function resolveRef(owner, repo, providedRef, token) {
+            try {
+              let resolvedRef = providedRef;
+
+              // If no ref provided, fetch default branch
+              if (!resolvedRef) {
+                core.info(`⏳ Resolving default branch for ${owner}/${repo}...`);
+                const repoUrl = `https://api.github. com/repos/${owner}/${repo}`;
+                const repoResponse = curlWithAuth(repoUrl, token);
+                
+                if (repoResponse) {
+                  const repoData = JSON.parse(repoResponse);
+                  resolvedRef = repoData.default_branch || 'main';
+                  core.info(`✅ Default branch: ${resolvedRef}`);
+                } else {
+                  core.warning(`Failed to fetch repository info, defaulting to 'main'`);
+                  resolvedRef = 'main';
+                }
+              } else {
+                core.info(`📌 Using provided ref: ${resolvedRef}`);
+              }
+
+              // Resolve the ref to its SHA
+              let sha = resolvedRef;
+              let refType = 'unknown';
+
+              try {
+                // Try as a tag first
+                const tagsUrl = `https://api.github. com/repos/${owner}/${repo}/git/refs/tags/${resolvedRef}`;
+                const tagResponse = curlWithAuth(tagsUrl, token);
+                
+                if (tagResponse) {
+                  const tagData = JSON. parse(tagResponse);
+                  if (tagData.object && tagData.object.sha) {
+                    sha = tagData. object.sha;
+                    refType = 'tag';
+                    core.info(`🏷️ Tag: ${resolvedRef} → ${sha. substring(0, 7)}`);
+                  }
+                }
+              } catch (e) {
+                // Not a tag, try as a branch
+                try {
+                  const branchUrl = `https://api.github. com/repos/${owner}/${repo}/git/refs/heads/${resolvedRef}`;
+                  const branchResponse = curlWithAuth(branchUrl, token);
+                  
+                  if (branchResponse) {
+                    const branchData = JSON.parse(branchResponse);
+                    if (branchData.object && branchData.object.sha) {
+                      sha = branchData.object.sha;
+                      refType = 'branch';
+                      core.info(`🌿 Branch: ${resolvedRef} → ${sha.substring(0, 7)}`);
+                    }
+                  }
+                } catch (e2) {
+                  // Assume it's already a SHA
+                  refType = 'sha';
+                  core.info(`🔐 SHA: ${resolvedRef. substring(0, 7)}`);
+                }
+              }
+
+              return { ref: resolvedRef, sha, refType };
+            } catch (error) {
+              core.warning(`Failed to resolve ref: ${error.message}`);
+              return { ref: providedRef || 'main', sha: providedRef || 'main', refType: 'unknown' };
+            }
+          }
+
+          // ============================================
+          // Configuration
+          // ============================================
+          const GITHUB_API_BASE = `${serverUrl}/api/v3`;
+          const CACHE_DIR = path.join(process.cwd(), '.sbom-cache');
+          const SBOM_OUTPUT_DIR = path.join(process.cwd(), 'sbom-output');
+
+          core.info(`🔗 API Base: ${GITHUB_API_BASE}`);
+
+          // Ensure directories exist
+          if (!fs.existsSync(CACHE_DIR)) {
+            fs.mkdirSync(CACHE_DIR, { recursive: true });
+          }
+          if (!fs.existsSync(SBOM_OUTPUT_DIR)) {
+            fs.mkdirSync(SBOM_OUTPUT_DIR, { recursive: true });
+          }
+
+          // ============================================
+          // Countdown Latch for Concurrency Control
+          // ============================================
+          class CountdownLatch {
+            constructor(count) {
+              this. count = count;
+              this. promises = [];
+              this.resolve = null;
+              this.promise = new Promise(resolve => {
+                this.resolve = resolve;
+              });
+            }
+
+            countDown() {
+              this.count--;
+              if (this.count === 0) {
+                this.resolve();
+              }
+            }
+
+            await() {
+              return this.promise;
+            }
+          }
+
+          // ============================================
+          // HTTP Request Helper with Authentication
+          // ============================================
+          function curlWithAuth(url, token) {
+            const authHeader = token ? `-H "Authorization: token ${token}"` : '';
+            const cmd = `curl -s -L ${authHeader} "${url}"`;
+            try {
+              return execSync(cmd, { encoding: 'utf8' });
+            } catch (error) {
+              core.warning(`Failed to fetch ${url}: ${error.message}`);
+              return null;
+            }
+          }
+
+          // ============================================
+          // Action Reference Parser
+          // ============================================
+          function parseActionRef(actionRef) {
+            if (!actionRef) return null;
+
+            // Handle Docker images
+            if (actionRef.startsWith('docker://')) {
+              return {
+                type: 'docker-image',
+                image: actionRef.replace('docker://', ''),
+                original: actionRef
+              };
+            }
+
+            // Handle local actions
+            if (actionRef.startsWith('./') || actionRef.startsWith('../')) {
+              return {
+                type: 'local',
+                path: actionRef,
+                original: actionRef
+              };
+            }
+
+            // Handle GitHub actions
+            const parts = actionRef.split('@');
+            if (parts.length !== 2) {
+              core.warning(`Invalid action reference: ${actionRef}`);
+              return null;
+            }
+
+            const [repoPath, ref] = parts;
+            const [actionOwner, actionRepo, ... subPath] = repoPath.split('/');
+
+            if (! actionOwner || !actionRepo) {
+              core.warning(`Invalid action reference: ${actionRef}`);
+              return null;
+            }
+
+            return {
+              type: 'github-action',
+              owner: actionOwner,
+              repo: actionRepo,
+              subPath: subPath.length > 0 ? subPath. join('/') : '',
+              ref,
+              original: actionRef
+            };
+          }
+
+          // ============================================
+          // Fetch Action YML
+          // ============================================
+          async function fetchActionYml(actionOwner, actionRepo, ref, subPath = '', token) {
+            try {
+              const cacheKey = crypto
+                .createHash('md5')
+                .update(`${actionOwner}/${actionRepo}@${ref}${subPath}`)
+                .digest('hex');
+              const cachePath = path.join(CACHE_DIR, `${cacheKey}.json`);
+
+              // Check cache first
+              if (fs.existsSync(cachePath)) {
+                core.info(`  [CACHED] ${actionOwner}/${actionRepo}@${ref}${subPath ?  '/' + subPath : ''}`);
+                return JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+              }
+
+              const actionPath = subPath ? `${subPath}/action.yml` : 'action.yml';
+              const url = `https://raw.githubusercontent.com/${actionOwner}/${actionRepo}/${ref}/${actionPath}`;
+
+              core.info(`  [FETCH] ${actionOwner}/${actionRepo}@${ref}${subPath ? '/' + subPath : ''}`);
+
+              const response = curlWithAuth(url, token);
+              if (!response) {
+                return { dependencies: [], runs: 'unknown', name: `${actionOwner}/${actionRepo}` };
+              }
+
+              const actionData = parseActionYmlContent(response, actionOwner, actionRepo);
+
+              // Cache the result
+              fs.writeFileSync(cachePath, JSON.stringify(actionData, null, 2));
+
+              return actionData;
+            } catch (error) {
+              core.warning(`Failed to fetch action. yml for ${actionOwner}/${actionRepo}@${ref}: ${error.message}`);
+              return { dependencies: [], runs: 'unknown', name: `${actionOwner}/${actionRepo}` };
+            }
+          }
+
+          // ============================================
+          // Parse Action YML Content
+          // ============================================
+          function parseActionYmlContent(ymlContent, actionOwner = '', actionRepo = '') {
+            try {
+              const tempFile = path.join(CACHE_DIR, `temp-${Date.now()}.yml`);
+              fs.writeFileSync(tempFile, ymlContent);
+
+              let actionData = {};
+              try {
+                try {
+                  const runsCmd = `yq -e '.runs' ${tempFile}`;
+                  const runsOutput = execSync(runsCmd, { encoding: 'utf8' }). trim();
+                  actionData. runs = runsOutput;
+                } catch (e) {
+                  actionData. runs = 'unknown';
+                }
+
+                actionData.dependencies = [];
+                try {
+                  const stepsCmd = `yq -e '. runs.steps[]?. uses // empty' ${tempFile}`;
+                  const stepsOutput = execSync(stepsCmd, { encoding: 'utf8' });
+                  actionData.dependencies = stepsOutput
+                    .split('\n')
+                    .filter(line => line.trim());
+                } catch (e) {
+                  actionData.dependencies = [];
+                }
+
+                try {
+                  const nameCmd = `yq -e '. name' ${tempFile}`;
+                  actionData.name = execSync(nameCmd, { encoding: 'utf8' }).trim();
+                } catch (e) {
+                  actionData.name = actionOwner && actionRepo ? `${actionOwner}/${actionRepo}` : 'Unknown Action';
+                }
+
+                try {
+                  const descCmd = `yq -e '.description' ${tempFile}`;
+                  actionData.description = execSync(descCmd, { encoding: 'utf8' }).trim();
+                } catch (e) {
+                  actionData.description = '';
+                }
+              } finally {
+                try {
+                  fs.unlinkSync(tempFile);
+                } catch (e) {
+                  // Ignore cleanup errors
+                }
+              }
+
+              return actionData;
+            } catch (error) {
+              core.warning(`Failed to parse action YML: ${error.message}`);
+              return { dependencies: [], runs: 'unknown', name: actionOwner && actionRepo ? `${actionOwner}/${actionRepo}` : 'Unknown Action' };
+            }
+          }
+
+          // ============================================
+          // Resolve Ref to SHA
+          // ============================================
+          async function resolveRefToSha(actionOwner, actionRepo, ref, token) {
+            try {
+              const cacheKey = crypto
+                .createHash('md5')
+                . update(`sha-${actionOwner}/${actionRepo}@${ref}`)
+                .digest('hex');
+              const cachePath = path.join(CACHE_DIR, `${cacheKey}. json`);
+
+              if (fs.existsSync(cachePath)) {
+                return JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+              }
+
+              let sha = ref;
+              let tagInfo = null;
+              let refType = 'unknown';
+
+              try {
+                const tagsUrl = `https://api. github.com/repos/${actionOwner}/${actionRepo}/git/refs/tags/${ref}`;
+                const tagResponse = curlWithAuth(tagsUrl, token);
+                if (tagResponse) {
+                  const tagData = JSON.parse(tagResponse);
+                  if (tagData.object && tagData.object.sha) {
+                    sha = tagData.object.sha;
+                    tagInfo = { tag: ref, sha };
+                    refType = 'tag';
+                  }
+                }
+              } catch (e) {
+                try {
+                  const branchUrl = `https://api.github. com/repos/${actionOwner}/${actionRepo}/git/refs/heads/${ref}`;
+                  const branchResponse = curlWithAuth(branchUrl, token);
+                  if (branchResponse) {
+                    const branchData = JSON.parse(branchResponse);
+                    if (branchData.object && branchData.object.sha) {
+                      sha = branchData.object.sha;
+                      refType = 'branch';
+                    }
+                  }
+                } catch (e2) {
+                  refType = 'sha';
+                }
+              }
+
+              const result = { ref, sha, tagInfo, refType };
+              fs.writeFileSync(cachePath, JSON.stringify(result, null, 2));
+              return result;
+            } catch (error) {
+              core.warning(`Failed to resolve ref ${ref} for ${actionOwner}/${actionRepo}: ${error.message}`);
+              return { ref, sha: ref, tagInfo: null, refType: 'unknown' };
+            }
+          }
+
+          // ============================================
+          // SBOM Builder
+          // ============================================
+          class SBOMBuilder {
+            constructor(token, targetRef, analysisType = 'workflow') {
+              this.nodes = new Map();
+              this.edges = [];
+              this.visiting = new Set();
+              this.visited = new Set();
+              this. dockerImages = new Map();
+              this. token = token;
+              this.targetRef = targetRef;
+              this.analysisType = analysisType;
+            }
+
+            async buildFromWorkflow(workflowPath) {
+              core.info(`\n📋 Analyzing workflow: ${workflowPath}\n`);
+
+              const usesCmd = `yq -e '.jobs[]. steps[]?.uses // empty' ${workflowPath}`;
+              let allUses = [];
+              try {
+                const output = execSync(usesCmd, { encoding: 'utf8' });
+                allUses = output
+                  .split('\n')
+                  .filter(line => line.trim())
+                  .filter((v, i, a) => a.indexOf(v) === i);
+              } catch (e) {
+                core.warning('No uses found in workflow');
+                return;
+              }
+
+              core.info(`Found ${allUses.length} direct dependencies:\n`);
+              allUses.forEach(use => core.info(`  - ${use}`));
+              core.info('');
+
+              const latch = new CountdownLatch(allUses.length);
+              for (const actionRef of allUses) {
+                (async () => {
+                  await this.buildFromAction(actionRef);
+                  latch.countDown();
+                })();
+              }
+              await latch.await();
+
+              core.info(`\n✅ SBOM graph contains ${this.nodes.size} nodes\n`);
+            }
+
+            async buildFromActionFile(actionFilePath) {
+              core.info(`\n📋 Analyzing action file: ${actionFilePath}\n`);
+
+              if (!fs.existsSync(actionFilePath)) {
+                core. setFailed(`Action file not found: ${actionFilePath}`);
+                return;
+              }
+
+              const actionContent = fs.readFileSync(actionFilePath, 'utf8');
+              const actionData = parseActionYmlContent(actionContent);
+
+              const actionName = actionData.name || path.basename(actionFilePath, path.extname(actionFilePath));
+              const rootNodeId = `local-action:${actionFilePath}`;
+
+              this.nodes.set(rootNodeId, {
+                id: rootNodeId,
+                type: 'local-action',
+                path: actionFilePath,
+                name: actionName,
+                actionData,
+                dependencies: actionData.dependencies || []
+              });
+
+              core.info(`Found ${actionData.dependencies.length} direct dependencies:\n`);
+              actionData.dependencies.forEach(dep => core.info(`  - ${dep}`));
+              core.info('');
+
+              const allDeps = actionData.dependencies || [];
+              if (allDeps.length > 0) {
+                const latch = new CountdownLatch(allDeps.length);
+                for (const actionRef of allDeps) {
+                  (async () => {
+                    await this.buildFromAction(actionRef, rootNodeId);
+                    latch.countDown();
+                  })();
+                }
+                await latch.await();
+              }
+
+              core.info(`\n✅ SBOM graph contains ${this.nodes.size} nodes\n`);
+            }
+
+            async buildFromAction(actionRef, parentId = null) {
+              if (! actionRef || typeof actionRef !== 'string') return;
+
+              const parsedRef = parseActionRef(actionRef);
+              if (!parsedRef) return;
+
+              if (parsedRef.type === 'docker-image') {
+                this.dockerImages.set(parsedRef.image, { type: 'image' });
+                if (parentId) {
+                  this. edges.push({ from: parentId, to: `docker://${parsedRef.image}` });
+                }
+                return;
+              }
+
+              if (parsedRef.type === 'local') {
+                const localId = `local-${parsedRef.path}`;
+                if (! this.nodes.has(localId)) {
+                  this.nodes.set(localId, {
+                    id: localId,
+                    type: 'local',
+                    path: parsedRef.path,
+                    original: actionRef,
+                    dependencies: []
+                  });
+                }
+                if (parentId) {
+                  this.edges.push({ from: parentId, to: localId });
+                }
+                return;
+              }
+
+              if (parsedRef.type === 'github-action') {
+                const { owner: actionOwner, repo: actionRepo, ref, subPath } = parsedRef;
+                const nodeId = `${actionOwner}/${actionRepo}@${ref}${subPath ?  '/' + subPath : ''}`;
+
+                if (this.visited.has(nodeId)) {
+                  if (parentId) {
+                    this. edges.push({ from: parentId, to: nodeId });
+                  }
+                  return;
+                }
+
+                if (this.visiting.has(nodeId)) {
+                  core.info(`  ⚠️ Circular dependency detected: ${nodeId}`);
+                  if (parentId) {
+                    this.edges.push({ from: parentId, to: nodeId });
+                  }
+                  return;
+                }
+
+                this. visiting.add(nodeId);
+
+                try {
+                  const refInfo = await resolveRefToSha(actionOwner, actionRepo, ref, this.token);
+                  const { sha, tagInfo, refType } = refInfo;
+
+                  const actionData = await fetchActionYml(actionOwner, actionRepo, ref, subPath, this.token);
+
+                  this.nodes.set(nodeId, {
+                    id: nodeId,
+                    type: 'github-action',
+                    owner: actionOwner,
+                    repo: actionRepo,
+                    ref,
+                    sha,
+                    tagInfo,
+                    refType,
+                    subPath,
+                    original: actionRef,
+                    actionData,
+                    dependencies: actionData.dependencies || []
+                  });
+
+                  if (parentId) {
+                    this.edges.push({ from: parentId, to: nodeId });
+                  }
+
+                  const dependencies = actionData.dependencies || [];
+                  if (dependencies.length > 0) {
+                    const latch = new CountdownLatch(dependencies.length);
+                    for (const dep of dependencies) {
+                      (async () => {
+                        await this.buildFromAction(dep, nodeId);
+                        latch.countDown();
+                      })();
+                    }
+                    await latch.await();
+                  }
+                } finally {
+                  this.visiting.delete(nodeId);
+                  this.visited.add(nodeId);
+                }
+              }
+            }
+
+            generateMermaidDiagram() {
+              let diagram = '```mermaid\ngraph TD\n';
+
+              for (const [nodeId, node] of this.nodes) {
+                if (node.type === 'github-action') {
+                  const { owner: actionOwner, repo: actionRepo, sha, tagInfo, refType } = node;
+                  const shortSha = sha.substring(0, 7);
+                  let label;
+                  
+                  if (tagInfo) {
+                    label = `${actionOwner}/${actionRepo}<br/>@${tagInfo.tag}<br/>(${shortSha})`;
+                  } else if (refType === 'branch') {
+                    label = `${actionOwner}/${actionRepo}<br/>@${node.ref} (branch)<br/>(${shortSha})`;
+                  } else if (refType === 'sha') {
+                    label = `${actionOwner}/${actionRepo}<br/>@${shortSha}`;
+                  } else {
+                    label = `${actionOwner}/${actionRepo}<br/>@${node.ref}<br/>(${shortSha})`;
+                  }
+                  
+                  diagram += `    ${this._escapeNodeId(nodeId)}["${label}"]\n`;
+                } else if (node.type === 'local') {
+                  diagram += `    ${this._escapeNodeId(nodeId)}["📁 ${node.path}"]\n`;
+                } else if (node.type === 'local-action') {
+                  diagram += `    ${this._escapeNodeId(nodeId)}["🔧 ${node.name}<br/>${node.path}"]\n`;
+                }
+              }
+
+              for (const [imageName] of this.dockerImages) {
+                const nodeId = `docker://${imageName}`;
+                diagram += `    ${this._escapeNodeId(nodeId)}["🐳 ${imageName}"]\n`;
+              }
+
+              for (const { from, to } of this.edges) {
+                diagram += `    ${this._escapeNodeId(from)} --> ${this._escapeNodeId(to)}\n`;
+              }
+
+              diagram += '```';
+              return diagram;
+            }
+
+            _escapeNodeId(id) {
+              return `N${crypto.createHash('md5').update(id).digest('hex')}`;
+            }
+
+            generateJsonSbom() {
+              const sbom = {
+                version: '1.0',
+                timestamp: new Date().toISOString(),
+                analysisType: this.analysisType,
+                repository: `${owner}/${repo}`,
+                ref: this.targetRef. ref,
+                sha: this.targetRef.sha,
+                shortSha: this.targetRef. sha.substring(0, 7),
+                refType: this.targetRef.refType,
+                serverUrl: serverUrl,
+                nodes: Array.from(this.nodes.values()).map(node => ({
+                  id: node.id,
+                  type: node. type,
+                  .. .(node.type === 'github-action' && {
+                    owner: node.owner,
+                    repo: node.repo,
+                    ref: node.ref,
+                    refType: node.refType,
+                    sha: node.sha,
+                    shortSha: node.sha.substring(0, 7),
+                    tagInfo: node. tagInfo,
+                    actionName: node.actionData?.name,
+                    actionDescription: node.actionData?.description,
+                    runs: node.actionData?.runs
+                  }),
+                  ...(node.type === 'local' && {
+                    path: node.path
+                  }),
+                  ...(node.type === 'local-action' && {
+                    path: node.path,
+                    name: node.name,
+                    actionName: node.actionData?.name,
+                    actionDescription: node. actionData?.description,
+                    runs: node.actionData?.runs
+                  }),
+                  dependencies: node.dependencies || []
+                })),
+                edges: this.edges,
+                dockerImages: Array.from(this.dockerImages.entries()).map(([image, info]) => ({
+                  image,
+                  type: info. type
+                })),
+                summary: {
+                  totalNodes: this.nodes.size,
+                  totalEdges: this.edges.length,
+                  totalDockerImages: this.dockerImages. size
+                }
+              };
+              return sbom;
+            }
+
+            generateMarkdownReport() {
+              let report = `# Transitive SBOM Report\n\n`;
+              report += `**Generated**: ${new Date().toISOString()}\n\n`;
+              report += `**Analysis Type**: ${this.analysisType === 'workflow' ? '🔄 Workflow' : '🔧 GitHub Action'}\n\n`;
+              report += `**Repository**: ${owner}/${repo}\n\n`;
+              report += `**Ref**: \`${this.targetRef.ref}\` (${this.targetRef.refType})\n\n`;
+              report += `**SHA**: \`${this.targetRef.sha}\` → \`${this.targetRef.sha.substring(0, 7)}\`\n\n`;
+              report += `**Server**: ${serverUrl}\n\n`;
+
+              report += `## Summary\n\n`;
+              report += `- **Total Actions**: ${this.nodes.size}\n`;
+              report += `- **Total Dependencies**: ${this.edges.length}\n`;
+              report += `- **Docker Images**: ${this.dockerImages. size}\n\n`;
+
+              report += `## Dependency Graph\n\n`;
+              report += this.generateMermaidDiagram();
+              report += `\n\n`;
+
+              report += `## Detailed Dependencies\n\n`;
+              for (const [nodeId, node] of this.nodes) {
+                if (node.type === 'github-action') {
+                  report += `### ${node.owner}/${node.repo} @ ${node.ref}\n\n`;
+                  report += `- **Ref Type**: \`${node.refType}\`\n`;
+                  report += `- **SHA**: \`${node.sha}\`\n`;
+                  report += `- **Short SHA**: \`${node.sha.substring(0, 7)}\`\n`;
+                  if (node.tagInfo) {
+                    report += `- **Tag**: \`${node.tagInfo.tag}\`\n`;
+                  }
+                  report += `- **Name**: ${node.actionData?.name || 'N/A'}\n`;
+                  report += `- **Description**: ${node.actionData?.description || 'N/A'}\n`;
+                  if (node.dependencies && node.dependencies.length > 0) {
+                    report += `- **Direct Dependencies**:\n`;
+                    node.dependencies.forEach(dep => {
+                      report += `  - \`${dep}\`\n`;
+                    });
+                  } else {
+                    report += `- **Direct Dependencies**: None\n`;
+                  }
+                  report += `\n`;
+                } else if (node.type === 'local-action') {
+                  report += `### 🔧 ${node.name}\n\n`;
+                  report += `- **Path**: \`${node.path}\`\n`;
+                  report += `- **Actual Name**: ${node.actionData?.name || 'N/A'}\n`;
+                  report += `- **Description**: ${node.actionData?.description || 'N/A'}\n`;
+                  if (node.dependencies && node.dependencies.length > 0) {
+                    report += `- **Direct Dependencies**:\n`;
+                    node.dependencies. forEach(dep => {
+                      report += `  - \`${dep}\`\n`;
+                    });
+                  } else {
+                    report += `- **Direct Dependencies**: None\n`;
+                  }
+                  report += `\n`;
+                }
+              }
+
+              if (this.dockerImages.size > 0) {
+                report += `## Docker Images\n\n`;
+                for (const [imageName, info] of this.dockerImages) {
+                  report += `- \`${imageName}\` (type: ${info.type})\n`;
+                }
+                report += `\n`;
+              }
+
+              return report;
+            }
+          }
+
+          // ============================================
+          // Main Execution
+          // ============================================
+          async function processSBOM() {
+            const targetRef = await resolveRef(owner, repo, refInput, tokenInput);
+            core.info(`\n${'='.repeat(60)}`);
+            core.info(`🎯 Target: ${owner}/${repo}@${targetRef.ref} (${targetRef.refType})`);
+            core.info(`📍 SHA: ${targetRef.sha. substring(0, 7)}`);
+            core.info(`${'='.repeat(60)}\n`);
+
+            let allGeneratedFiles = [];
+            let analysisMetadata = [];
+            let mermaidDiagrams = [];
+
+            if (targetAction) {
+              core.info(`\n${'='.repeat(60)}`);
+              core.info(`🔧 Analyzing GitHub Action File`);
+              core.info(`${'='.repeat(60)}\n`);
+
+              if (! fs.existsSync(targetAction)) {
+                core.setFailed(`Action file not found: ${targetAction}`);
+                return;
+              }
+
+              const builder = new SBOMBuilder(tokenInput, targetRef, 'action');
+              await builder.buildFromActionFile(targetAction);
+
+              const jsonSbom = builder.generateJsonSbom();
+              const markdownReport = builder. generateMarkdownReport();
+              const mermaidDiagram = builder.generateMermaidDiagram();
+
+              const baseName = path.basename(targetAction, path.extname(targetAction));
+              const jsonPath = path.join(SBOM_OUTPUT_DIR, `${baseName}-sbom.json`);
+              const mdPath = path.join(SBOM_OUTPUT_DIR, `${baseName}-sbom.md`);
+
+              fs.writeFileSync(jsonPath, JSON.stringify(jsonSbom, null, 2));
+              fs.writeFileSync(mdPath, markdownReport);
+
+              const jsonFileName = path.basename(jsonPath);
+              const mdFileName = path. basename(mdPath);
+
+              allGeneratedFiles.push(jsonFileName, mdFileName);
+              mermaidDiagrams.push(mermaidDiagram);
+              analysisMetadata.push({
+                type: 'action',
+                baseName,
+                filePath: targetAction,
+                jsonFile: jsonFileName,
+                jsonPath,
+                markdownFile: mdFileName,
+                markdownPath: mdPath,
+                totalNodes: builder.nodes.size,
+                totalEdges: builder.edges.length,
+                totalDockerImages: builder.dockerImages.size
+              });
+
+              core.info(`\n✅ Generated: ${jsonFileName}`);
+              core.info(`✅ Generated: ${mdFileName}\n`);
+
+            } else {
+              core.info(`\n${'='.repeat(60)}`);
+              core.info(`🔄 Analyzing GitHub Workflows`);
+              core.info(`${'='.repeat(60)}\n`);
+
+              const workflowDir = '. github/workflows';
+              let workflowFiles = [];
+              
+              if (targetWorkflow) {
+                const fullPath = path.join(workflowDir, targetWorkflow);
+                if (fs.existsSync(fullPath)) {
+                  workflowFiles = [targetWorkflow];
+                } else {
+                  core.setFailed(`Workflow file not found: ${fullPath}`);
+                  return;
+                }
+              } else if (fs.existsSync(workflowDir)) {
+                const allFiles = fs.readdirSync(workflowDir);
+                workflowFiles = allFiles.filter(file =>
+                  (file.endsWith('.yml') || file.endsWith('.yaml')) && ! file.startsWith('generate-')
+                );
+              } else {
+                core.warning(`Workflow directory not found: ${workflowDir}`);
+                return;
+              }
+
+              if (workflowFiles.length === 0) {
+                core. warning('No workflow files to process');
+                return;
+              }
+
+              for (const file of workflowFiles) {
+                const filePath = path.join(workflowDir, file);
+                core.info(`\n${'='.repeat(60)}`);
+                core.info(`Processing: ${file}`);
+                core.info(`${'='.repeat(60)}\n`);
+
+                const builder = new SBOMBuilder(tokenInput, targetRef, 'workflow');
+                await builder.buildFromWorkflow(filePath);
+
+                const jsonSbom = builder.generateJsonSbom();
+                const markdownReport = builder.generateMarkdownReport();
+                const mermaidDiagram = builder.generateMermaidDiagram();
+
+                const baseName = path.basename(filePath, path.extname(filePath));
+                const jsonPath = path.join(SBOM_OUTPUT_DIR, `${baseName}-sbom.json`);
+                const mdPath = path. join(SBOM_OUTPUT_DIR, `${baseName}-sbom.md`);
+
+                fs.writeFileSync(jsonPath, JSON.stringify(jsonSbom, null, 2));
+                fs.writeFileSync(mdPath, markdownReport);
+
+                const jsonFileName = path.basename(jsonPath);
+                const mdFileName = path.basename(mdPath);
+
+                allGeneratedFiles.push(jsonFileName, mdFileName);
+                mermaidDiagrams. push(mermaidDiagram);
+                analysisMetadata. push({
+                  type: 'workflow',
+                  baseName,
+                  filePath,
+                  jsonFile: jsonFileName,
+                  jsonPath,
+                  markdownFile: mdFileName,
+                  markdownPath: mdPath,
+                  totalNodes: builder.nodes.size,
+                  totalEdges: builder.edges.length,
+                  totalDockerImages: builder.dockerImages. size
+                });
+
+                core. info(`\n✅ Generated: ${jsonFileName}`);
+                core.info(`✅ Generated: ${mdFileName}\n`);
+              }
+            }
+
+            // ============================================
+            // Set Outputs
+            // ============================================
+            core.setOutput('sbom-output-dir', SBOM_OUTPUT_DIR);
+            core.setOutput('sbom-files', JSON.stringify(allGeneratedFiles));
+            core.setOutput('sbom-json-files', JSON.stringify(allGeneratedFiles. filter(f => f.endsWith('.json'))));
+            core. setOutput('sbom-markdown-files', JSON.stringify(allGeneratedFiles.filter(f => f.endsWith('.md'))));
+            
+            core.setOutput('repository', `${owner}/${repo}`);
+            core.setOutput('ref', targetRef.ref);
+            core. setOutput('ref-type', targetRef.refType);
+            core.setOutput('sha', targetRef.sha);
+            core.setOutput('short-sha', targetRef.sha. substring(0, 7));
+            core.setOutput('server-url', serverUrl);
+            core.setOutput('analysis-type', targetAction ? 'action' : 'workflow');
+            
+            let totalActions = 0;
+            let totalDeps = 0;
+            let totalDockerImages = 0;
+            for (const meta of analysisMetadata) {
+              totalActions += meta.totalNodes;
+              totalDeps += meta.totalEdges;
+              totalDockerImages += meta.totalDockerImages;
+            }
+            
+            core.setOutput('total-actions', totalActions);
+            core.setOutput('total-dependencies', totalDeps);
+            core. setOutput('total-docker-images', totalDockerImages);
+            core.setOutput('analysis-timestamp', new Date().toISOString());
+            core.setOutput('mermaid-diagram', mermaidDiagrams.join('\n\n---\n\n'));
+            
+            core.setOutput('analysis-summary-json', JSON.stringify({
+              timestamp: new Date().toISOString(),
+              repository: `${owner}/${repo}`,
+              ref: targetRef.ref,
+              refType: targetRef.refType,
+              sha: targetRef. sha,
+              shortSha: targetRef.sha.substring(0, 7),
+              serverUrl,
+              analysisType: targetAction ? 'action' : 'workflow',
+              generatedFiles: allGeneratedFiles,
+              analysisMetadata,
+              totals: {
+                actions: totalActions,
+                dependencies: totalDeps,
+                dockerImages: totalDockerImages,
+                analyses: analysisMetadata.length
+              }
+            }));
+
+            core.info(`\n${'='.repeat(60)}`);
+            core.info(`📊 SBOM Generation Complete`);
+            core.info(`${'='.repeat(60)}`);
+            core.info(`Files Generated: ${allGeneratedFiles.length}`);
+            core.info(`Total Actions: ${totalActions}`);
+            core.info(`Total Dependencies: ${totalDeps}`);
+            core.info(`Total Docker Images: ${totalDockerImages}`);
+          }
+
+          await processSBOM();

@@ -1,0 +1,215 @@
+name: |
+  Repository Creation: Fulfill
+description: |
+  Action used to fulfill issue-ops requests around creating GitHub repositories.
+inputs:
+  authentication:
+    description: Method to authenticate client; either 'app' or 'token'
+    required: true
+  application-id:
+    description: Application ID of GitHub App, used if `authentication` is 'app'
+    required: false
+  application-private-key:
+    description: Private SSH key of GitHub App, used if `authentication` is 'app'
+    required: false
+  github-token:
+    description: GitHub token, used if `authentication` is 'token'
+    required: false
+  github-dotcom-token:
+    description: GitHub token for github.com probe of orgs and users
+    required: true
+  team-assign:
+    description: GitHub team slug for assigning issue
+    required: true
+  mirror-repo:
+    description: Whether or not this is a mirror request
+    default: "false"
+    required: false
+
+outputs:
+  mirror-repo:
+    description: Whether or not this is a mirror request
+    value: ${{ inputs.mirror-repo }}
+  repository-owner:
+    description: Repository owner created
+    value: ${{ steps.validate.outputs.repository-owner }}
+  repository-name:
+    description: Repository name created
+    value: ${{ steps.validate.outputs.repository-name }}
+  repository-url:
+    description: The repository url provided when in mirror request
+    value: ${{ steps.validate.outputs.repository-url }}
+  upstream-org:
+    description: The name of the org in the repository-url
+    value: ${{ steps.upstream-settings.outputs.upstream-org }}
+  upstream-repo:
+    description: The name of the repo in the repository-url
+    value: ${{ steps.upstream-settings.outputs.upstream-repo }}
+  repository-owner-type:
+    description: if an org or a user based on the org/repo param
+    value: ${{ steps.validate.outputs.repository-owner-type }}
+  repository-owner-is-verified:
+    description: Whether or not the user or org is verified from the profile api
+    value: ${{ steps.validate.outputs.repository-owner-is-verified }} 
+  action-owner-verified:
+    description: Whether or not the action is verified in the marketplace
+    value: ${{ steps.validate.outputs.action-owner-verified }} 
+  action-repo-default-branch:
+    description: Whether or not the action is verified in the marketplace
+    value: ${{ steps.validate.outputs.action-repo-default-branch }} 
+  action-file-name:
+    description: Whether or not the action is verified in the marketplace
+    value: ${{ steps.validate.outputs.action-file-name }} 
+  action-repo-marketplace-url:
+    description: Whether or not the action is verified in the marketplace
+    value: ${{ steps.validate.outputs.action-repo-marketplace-url }} 
+
+runs:
+  using: composite
+  steps:
+    - name: Authenticate
+      id: authenticate
+      uses: Viasat/vionix/products/lookinglass/manage-repo/authenticate@main
+      with:
+        authentication: ${{ inputs.authentication }}
+        application-id: ${{ inputs.application-id }}
+        application-private-key: ${{ inputs.application-private-key }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Authorize
+      id: authorize
+      uses: Viasat/vionix/products/lookinglass/manage-repo/authorize@main
+      with:
+        authentication: token
+        github-token: ${{ steps.authenticate.outputs.token }}
+        team-assign: ${{ inputs.team-assign }}
+
+    - name: Validate
+      id: validate
+      uses: Viasat/vionix/products/lookinglass/manage-repo/validate@main
+      with:
+        current-operation: create
+        authentication: token
+        team-mention: "false"
+        github-token: ${{ steps.authenticate.outputs.token }}
+        github-dotcom-token: ${{ inputs.github-dotcom-token }}
+        mirror-repo: ${{ inputs.mirror-repo }}
+
+    - name: Set the upstream variables
+      shell: bash
+      id: upstream-settings
+      run: |
+        URL="${{ steps.validate.outputs.repository-url }}"
+        CLEAN="${URL%/}"
+        CLEAN="${CLEAN%.git}"
+        UPSTREAM_ORG="$(printf '%s\n' "$CLEAN" | awk -F'/' '{print $(NF-1)}')"
+        UPSTREAM_REPO="$(printf '%s\n' "$CLEAN" | awk -F'/' '{print $NF}')"
+        echo "upstream-org=$UPSTREAM_ORG" >> $GITHUB_OUTPUT
+        echo "upstream-repo=$UPSTREAM_REPO" >> $GITHUB_OUTPUT
+
+    - name: Create repository
+      id: create-repo
+      uses: actions/github-script@v6
+      env:
+        REPOSITORY_OWNER: ${{ steps.validate.outputs.repository-owner }}
+        REPOSITORY_NAME: ${{ steps.validate.outputs.repository-name }}
+        REPOSITORY_DESCRIPTION: ${{ steps.validate.outputs.repository-description }}
+        REPOSITORY_VISIBILITY: ${{ steps.validate.outputs.repository-visibility }}
+        REPOSITORY_AUTO_INIT: ${{ steps.validate.outputs.repository-init }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          return await github.rest.repos.createInOrg({
+            org: process.env.REPOSITORY_OWNER,
+            name: process.env.REPOSITORY_NAME,
+            description: process.env.REPOSITORY_DESCRIPTION,
+            visibility: process.env.REPOSITORY_VISIBILITY,
+            auto_init: process.env.REPOSITORY_AUTO_INIT,
+          })
+
+    - name: Verify create repository results
+      uses: actions/github-script@v6
+      env:
+        ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+        CREATE_REPO_JSON: ${{ steps.create-repo.outputs.result }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const response = JSON.parse(process.env.CREATE_REPO_JSON)
+          const jsonPretty = JSON.stringify(response, null, 2)
+          let message;
+          const repoType = "${{ inputs.mirror-repo }}" === "true" ? "Mirror" : "Regular"
+
+          if (response.status == 201) {
+            message = `@${process.env.ISSUE_AUTHOR} : Your ${repoType} repository has been created: ${response.data.html_url}`
+          } else {
+            message = `@${context.actor} : Workflow is either not authorized to create the ${repoType} repository or something went wrong.`
+            core.setFailed(message)
+          }
+
+          const body = `
+          **${message}**
+
+          <details>
+            <summary>Create Organization Repository Response</summary>
+
+            \`\`\`json
+            ${jsonPretty}
+            \`\`\`
+          </details>
+          `
+
+          github.rest.issues.createComment({
+            ...context.repo,
+            issue_number: context.issue.number,
+            body
+          })
+
+    - name: Summary for what will be updated
+      if: ${{ inputs.mirror-repo == 'true' }}
+      shell: bash
+      run: |
+        echo "# ⤵️ sync Summary" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "* Repo: ${GITHUB_SERVER_URL}/${{ steps.validate.outputs.repository-owner }}/${{ steps.validate.outputs.repository-name }}" >> $GITHUB_STEP_SUMMARY
+        echo "* Upstream: ${{ steps.validate.outputs.repository-url }}" >> $GITHUB_STEP_SUMMARY
+
+    - name: repo-sync
+      if: ${{ inputs.mirror-repo == 'true' }}
+      uses: <your-org>/github-mirror-repo-sync-action@main
+      with:
+        target_repo: ${{ steps.validate.outputs.repository-owner }}/${{ steps.validate.outputs.repository-name }}
+        source_repo: ${{ steps.validate.outputs.repository-url }}
+        github_token: ${{ steps.authenticate.outputs.token }}
+        sync_tags: true
+
+    - name: Handle sync errors possibly due to secrets push protection GHAS 
+      if: ${{ failure() }}
+      uses: actions/github-script@v6
+      env:
+        REPOSITORY_OWNER: ${{ steps.validate.outputs.repository-owner }}
+        REPOSITORY_NAME: ${{ steps.validate.outputs.repository-name }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const body = `
+          @${context.actor} : In case, the repo is created at ${{ github.server_url }}/${process.env.REPOSITORY_OWNER}/${process.env.REPOSITORY_NAME}, but
+          fails to sync because of GHAS secrets push protection, you may add the label 'force' and then execute '/lgtm'.
+          `
+
+          github.rest.issues.createComment({
+            ...context.repo,
+            issue_number: context.issue.number,
+            body
+          })
+
+    - name: Close issue
+      uses: actions/github-script@v6
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          github.rest.issues.update({
+            ...context.repo,
+            issue_number: context.issue.number,
+            state: "closed",
+          })

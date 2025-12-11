@@ -1,0 +1,198 @@
+name: "oss-dependency-metadata"
+description: "Fetches metadata for a dependency from deps.dev, posts a PR comment, and outputs the metadata including all key fields."
+###
+### Docs at https://docs.deps.dev/api/v3/
+### Example: https://api.deps.dev/v3/systems/PYPI/packages/jira/versions/3.10.5
+###
+inputs:
+  ecosystem:
+    description: "Dependency ecosystem (e.g. PYPI, NPM, MAVEN, GO)"
+    required: true
+  name:
+    description: "Package name"
+    required: true
+  version:
+    description: "Package version"
+    required: true
+  githubOrg:
+    description: "Repository owner to annotate the PR"
+    required: true
+  githubRepo:
+    description: "Repository name to annotate the PR"
+    required: true
+  issueNumber:
+    description: "PR number to get annotated"
+    required: true
+  githubToken:
+    description: "Github token for the request"
+    required: true
+
+outputs:
+  dependency-id:
+    description: "Computed dependency ID (ecosystem:name:version)"
+    value: ${{ steps.fetch.outputs.dependency-id }}
+  metadata:
+    description: "Full metadata object from deps.dev API (JSON string)"
+    value: ${{ steps.fetch.outputs.metadata }}
+  source-repo:
+    description: "Source repository URL if available"
+    value: ${{ steps.fetch.outputs.source-repo }}
+  licenses:
+    description: "Licenses as JSON array"
+    value: ${{ steps.fetch.outputs.licenses }}
+  links:
+    description: "Links as JSON array"
+    value: ${{ steps.fetch.outputs.links }}
+  attestations:
+    description: "Attestations as JSON array"
+    value: ${{ steps.fetch.outputs.attestations }}
+  registries:
+    description: "Registries as JSON array"
+    value: ${{ steps.fetch.outputs.registries }}
+  openssf-scorecard-url:
+    description: "The OpenSSF scorecard for the dependency"
+    value: ${{ steps.fetch.outputs.openssf-scorecard-url }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Fetch and annotate dependency metadata
+      id: fetch
+      uses: actions/github-script@v6
+      with:
+        script: |
+          let ecosystem = '${{ inputs.ecosystem }}';
+
+          // name is the full dependency name... for github actions: org/repo
+          const name = '${{ inputs.name }}';
+          const version = '${{ inputs.version }}';
+          const dependencyId = `${ecosystem}:${name}:${version}`;
+
+          // https://docs.deps.dev/api/v3/#getpackage only GO, RUBYGEMS, NPM, CARGO, MAVEN, PYPI, NUGET
+          if (ecosystem == "pip") {
+            ecosystem = "pypi";
+          }
+
+          if (ecosystem == "github_actions") {
+            const githubUrl = `https://github.com/${name}`;
+
+            if ("${{ github.server_url }}".indexOf("github.com") >= 0) {
+              const checkSaaS = await fetch(`https://github.com/${name}`);
+              if (!checkSaaS.ok) {
+                console.log("It seems like the github action is mirrored from github.com... Checking...");
+                // Say, hadolint mirror is at https://<git-host>/api/v3/repos/Viasat/hadolint-action
+                const apiUrl = `${{ github.api_url }}/repos/${name}`;
+                const checkEnterprise = await fetch(apiUrl, {
+                    method: 'GET',
+                    headers: {
+                      'Authorization': 'Bearer ${{ inputs.githubToken }}',
+                      'Content-Type': 'application/json',
+                      'X-GitHub-Api-Version': '2022-11-28',
+                    },
+                });
+                if (!checkEnterprise.ok) {
+                  const errorData = await response.json();
+                  throw new Error(`GitHub API error: ${response.status} - ${errorData.message}`);
+                }
+                const data = await response.json();
+                function extractUrls(text) {
+                  const urlRegex = /(https?:\/\/\S+)/gi; 
+                  const matches = text.match(urlRegex);
+                  return matches || [];
+                }
+                const upstreamActionUrls = extractUrls(data.description);
+                console.log(`The current values: ${upstreamActionUrls}`);
+                if (upstreamActionUrls.length() > 0 && upstreamActionUrls[0].indexOf("github.com")) {
+                  githubUrl = upstreamActionUrls[0];
+                  console.log(`Using the captured upstream actions URL: ${githubUrl}`);
+                }
+              }
+            }
+
+            // Failing by loading github actions for programming languages in https://api.deps.dev/v3/systems/github_actions/packages/actions/github-script/versions/7
+            // Load those from the StepSecurity page instead https://app.stepsecurity.io/action-advisor/google-github-actions/auth
+            // TODO: An action that actually loads the metadata and dependency-id whatever that is
+            core.setOutput('dependency-id', "");
+            core.setOutput('metadata', "");
+            core.setOutput('source-repo', githubUrl);
+            core.setOutput('licenses', "");
+            core.setOutput('links', "");
+            core.setOutput('attestations', "");
+            core.setOutput('registries', "");
+            core.setOutput('stepsecurity-url', `https://app.stepsecurity.io/action-advisor/${name}`);
+            core.setOutput('openssf-scorecard-url', `https://scorecard.dev/viewer/?uri=github.com/${name}`);
+            return;
+          }
+
+          const apiUrl = `https://api.deps.dev/v3/systems/${ecosystem}/packages/${name}/versions/${version}`;
+          core.info(`Fetching metadats for dependency ${dependencyId} at ${apiUrl}`);
+
+          const resp = await fetch(apiUrl);
+          if (!resp.ok) throw new Error(`deps.dev API error: ${resp.status} ${resp.statusText}`);
+          const metadata = await resp.json();
+
+          // Extract key fields for outputs
+          const licenses = metadata.licenses || [];
+          const links = metadata.links || [];
+          const attestations = metadata.attestations || [];
+          const registries = metadata.registries || [];
+          const sourceRepo = links.find(l => l.label === 'SOURCE_REPO')?.url || '';
+          const publishedAt = metadata.publishedAt || '';
+
+          let openSsfUrl = sourceRepo ? `https://scorecard.dev/viewer/?uri=${sourceRepo.replace("https://", "")}` : "https://scorecard.dev/viewer";
+
+          let referencesTable = `| Label | Link |\n| --- | --- |\n`;
+          for (const link of links) {
+            referencesTable += `| ${link.label} | ${link.url} |\n`;
+          }
+
+          let attestationTable = `| Type | URL | Verified | Commit |\n| --- | --- | --- | --- |\n`;
+          for (const att of attestations) {
+            attestationTable += `| ${att.type} | ${att.url} | ${att.verified ? '✅' : '❌'} | ${att.commit || ''} |\n`;
+          }
+
+          // Comment body
+          let body = `# Dependency ${name}:${version} in ${ecosystem}\n\n`;
+          body += `> * Metadata: [${apiUrl}](${apiUrl})\n`;
+          body += sourceRepo ? `> :octocat: Dependency: [${sourceRepo}](${sourceRepo})\n` : '';
+          body += publishedAt ? `> 📅 Published on ${publishedAt}\n` : '';
+          body += openSsfUrl ? `> 📈 OpenSSF Scorecard: ${openSsfUrl}` : '';
+          body += `\n`;
+
+          body += `## 🪪 Licenses\n\n`;
+          for (const license of licenses) {
+            body += `* ${license}\n`;
+          }
+          body += `\n`;
+
+          body += `## 🔗 References\n\n`;
+          body += referencesTable + '\n';
+
+          body += `## ✍️ Build Attestation\n\n`;
+          body += attestationTable + '\n';
+
+          body += `## ༄ Registries\n\n`;
+          for (const reg of registries) {
+            body += `* ${reg}\n`;
+          }
+
+          // Add the body to the workflow summary 
+          core.summary.addRaw(body).write();
+
+          // Create PR comment if in PR context
+          await github.rest.issues.createComment({
+            owner: '${{ inputs.githubOrg }}',
+            repo: '${{ inputs.githubRepo }}',
+            issue_number: '${{ inputs.issueNumber }}',
+            body
+          });
+
+          // Set outputs
+          core.setOutput('dependency-id', dependencyId);
+          core.setOutput('metadata', JSON.stringify(metadata));
+          core.setOutput('source-repo', sourceRepo);
+          core.setOutput('licenses', JSON.stringify(licenses));
+          core.setOutput('links', JSON.stringify(links));
+          core.setOutput('attestations', JSON.stringify(attestations));
+          core.setOutput('registries', JSON.stringify(registries));
+          core.setOutput('openssf-scorecard-url', openSsfUrl);

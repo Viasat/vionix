@@ -1,0 +1,244 @@
+name: Manages the records insertion 
+description: This is to manage the repos.txt records
+inputs:
+  action:
+    description: Action required
+    required: true
+    default: upsert
+  name:
+    description: "The 'name' field of the mirror record to generate documentation for"
+    required: true
+  notifications-url:
+    description: "The notifications url to be added to the record"
+    required: true
+  output-dir:
+    description: "Directory where generated Markdown files will be written"
+    required: false
+    default: "mirrors/github.com"
+  record-file-name:
+    description: The name of the repository of the org for mirroring
+    required: false
+    default: mirrors.yaml
+  enterprise-github-token:
+    description: The github token used to generate the mermaid diagram and in/out docs
+    required: true
+outputs:
+  record-json: 
+    description: 'The record object created in json'
+    value: ${{ steps.operation.outputs.record-json }}
+  dir-path:
+    description: 'The record object created in json'
+    value: ${{ steps.operation.outputs.dir-path }}
+runs:
+  using: composite
+  steps:
+    - name: Update mirror record file at ${{ github.sha }}/${{ inputs.record-file-name }} with the notifications url
+      env:
+        RECORDS_FILE: ${{ github.sha }}/${{ inputs.record-file-name }}
+        MIRROR_NAME: ${{ inputs.name }}
+        SLACK_URL: ${{ inputs.notifications-url }}
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const { execSync } = require('child_process');
+          const nameToUpdate = process.env.MIRROR_NAME;
+          const recordsFileName = process.env.RECORDS_FILE;
+          const notificationsUrl = process.env.SLACK_URL;
+          // yq command to update the notifications field in the correct record
+          // This command works with yq v4
+          const cmd = `yq -i '.mirrors[] |= (select(.name == "${nameToUpdate}") + {"notifications": "${notificationsUrl}"})' "${recordsFileName}"`;
+          console.log(`Running: ${cmd}`);
+          execSync(cmd, { stdio: 'inherit' });
+
+    - name: Convert upstream action to Mermaid diagram for the current default branch of the internal mirror
+      id: action-diagram
+      uses: Viasat/vionix/actions/github/mermaid-diagrams/gh-action@main
+      with:
+        org-repo-url: ${{ github.server_url }}/${{ inputs.name }}
+        github-token: ${{ inputs.enterprise-github-token }}
+
+    # - name: Store the metadata as files to be available to Matrix implementation output at ${{ inputs.metadata-output-dir }}
+    #   run: |
+    #     mkdir ${{ inputs.metadata-output-dir }} || true
+
+    #     echo "# 🧩 Current Github action diagram " >> $GITHUB_STEP_SUMMARY
+    #     echo "* Here's how to get started with the inputs" >> $GITHUB_STEP_SUMMARY
+    #     echo '${{ steps.action-diagram.outputs.usage }}' >> $GITHUB_STEP_SUMMARY
+    #     echo "* Here's how to get started with the outputs" >> $GITHUB_STEP_SUMMARY
+    #     echo '${{ steps.action-diagram.outputs.reuse }}' >> $GITHUB_STEP_SUMMARY
+    #     echo "* Diagram of the inputs and outputs" >> $GITHUB_STEP_SUMMARY
+    #     echo '${{ steps.action-diagram.outputs.mermaid }}' >> $GITHUB_STEP_SUMMARY
+
+    - name: Upsert the metadata as a new record
+      id: operation
+      if: inputs.action == 'upsert'
+      shell: bash
+      env: 
+        # The clone is with the current SHA
+        RECORDS_FILE: ${{ github.sha }}/${{ inputs.record-file-name }}
+        ACTION_DIAGRAM_MD: ${{ steps.action-diagram.outputs.mermaid }}
+        ACTION_DIAGRAM_USAGE_MD: ${{ steps.action-diagram.outputs.usage }}
+        ACTION_DIAGRAM_REUSE_MD: ${{ steps.action-diagram.outputs.reuse }}
+      run: |
+        ls -la
+        pwd
+        EXISTING_RECORD_JSON=$(yq -o json '.mirrors[] | select(.name == "${{ inputs.name }}")' ${RECORDS_FILE} | jq -c)
+        if [ -z "${EXISTING_RECORD_JSON}" ]; then
+          echo "There's no record by nane '${MIRROR_NAME}'"
+          exit 1
+        fi
+        echo "record-json=${EXISTING_RECORD_JSON}" >> $GITHUB_OUTPUT
+
+        echo "Processing the record..."
+        echo ${EXISTING_RECORD_JSON} | jq
+
+        # Extract fields using yq
+        name=$(echo ${EXISTING_RECORD_JSON} | jq -r '.name')
+        upstream=$(echo ${EXISTING_RECORD_JSON} | jq -r '.upstream')
+        requester=$(echo ${EXISTING_RECORD_JSON} | jq -r '.requester')
+        justification=$(echo ${EXISTING_RECORD_JSON} | jq -r '.justification')
+        team=$(echo ${EXISTING_RECORD_JSON} | jq -r '.team')
+        since=$(echo ${EXISTING_RECORD_JSON} | jq -r '.since')
+        marketplace=$(echo ${EXISTING_RECORD_JSON} | jq -r '.marketplace')
+        usecase=$(echo ${EXISTING_RECORD_JSON} | jq -r '.usecase')
+        reasons=$(echo ${EXISTING_RECORD_JSON} | jq -r '.reasons | map(. as $item | "* " + $item) | join(" \n")')
+        verified=$(echo ${EXISTING_RECORD_JSON} | jq -r '.verified')
+        ticket=$(echo ${EXISTING_RECORD_JSON} | jq -r '.ticket')
+        automation=$(echo ${EXISTING_RECORD_JSON} | jq -r '.automation')
+        notifications=$(echo ${EXISTING_RECORD_JSON} | jq -r '.notifications')
+
+        if [ "${marketplace}" == "" ]; then
+          marketplace="Not published"
+        fi
+
+        ORG=$(echo "${upstream}" | awk -F'/' '{print $4}')
+        REPO=$(echo "${upstream}" | awk -F'/' '{print $5}' | sed 's/\.git$//')
+        TEAM_NAME=$(echo "${team}" | awk -F "/teams/" '{ print $2 }')
+
+        if [ ! -d  ${{ github.sha }}/${{ inputs.output-dir }}/${ORG}/${REPO} ]; then
+          mkdir -p ${{ github.sha }}/${{ inputs.output-dir }}/${ORG}/${REPO}
+        fi
+
+        OUTPUT_MD="${{ github.sha }}/${{ inputs.output-dir }}/${ORG}/${REPO}/README.md"
+        echo "Writing markdown to: ${OUTPUT_MD}"
+
+        ACTION_VERSION="main|tag|SHA"
+
+        cat <<EOF > $OUTPUT_MD
+        # 🪞 Mirror Record: \`${REPO}\`
+        
+        This document provides a detailed record for the mirroring of the GitHub Action **\`${REPO}\`** from **github.com** into the internal GitHub Enterprise organization.
+
+        > [!TIP]
+        > * The current full index of mirrored repositories is at ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/MIRRORS.md
+        > * Use the notifications URL to see the latest updates of this mirror, connect with other users, and receive security notifications!
+
+        See the details of the mirror in the next sections below.
+
+        ---
+        
+        ## :octocat: Mirror Metadata
+        
+        | Field | Details |
+        |------|---------|
+        | **🪞 Mirror Name** | ${{ github.server_url }}/${name} |
+        | **⬆️ Upstream Repository** | ${upstream} |
+        | **🏪 Marketplace** | ${marketplace} |
+        | **☑️ Verified?** | ${verified} |
+        | **📅 Since** | \`${since}\` |
+        | **👤 Requester** | @${requester} |
+        | **👉 Justification** | ${justification} |
+        | **💡 Reasons** | ${reasons} |
+        | **🔗‍️ UseCase** | ${usecase} |
+        | **👥 Created Team** | ${team} |
+        | **:octocat: CODEOWNERS** | Ownership established for the team at [CODEOWNERS](/.github/CODEOWNERS) |
+        | **🎫 Ticket** | ${ticket} |
+        | **📣 Notifications** | ${notifications} |
+        | **🔀 Automation** | ${automation} |
+        ---
+        
+        ## ⬆️ Description
+        
+        This record documents the synchronization of the **${REPO}** GitHub Action into the internal GitHub Enterprise organization.  
+        The mirror process ensures that:
+        
+        - The action is vetted and pinned to immutable commit SHAs.
+        - A controlled, internal copy is available for secure usage.
+        - Operational teams maintain visibility and governance of external dependencies.
+
+        * All features from ${upstream} must be evaluated by the requester and all its users.
+        * Marketplace Entry: ${marketplace}  
+
+        > [!TIP]
+        > * Understanding the in/out of the action will help you and others decide if this is the best option for this use case.
+        > * The requester provided clear \`reasons\` and a \`use case\` reference for other users to check upon.
+
+        ${ACTION_DIAGRAM_MD}
+
+        The details of the inputs and outputs are explained in the next section.
+
+        ## 🔧 Reusing mirror ${name} at ${{ github.server_url }}
+        
+        In order to use the Viasat internal mirror version, please use the following.
+
+        > [!TIP]
+        > * Make sure to use the Version Pinning workflow solution to avoid \`Shai-Hulud\` attacks!
+        > * Replace \`main|tag|SHA\` looking for the current branches and tags in the repo itself for the correct version!
+        >   * Whenever there's a new update, the file UPSTREAM_UPDATES.md will list the latest tags and branch updates with the full address to use.
+        >   * If it doesn't exist yet, please monitor the slack channel thread described above.
+
+        Here is the current way to use this github action, as it's established in the default branch... The inputs and outputs are described below
+        from the current default branch of the repo, as the diagram is based off of. The same will be printed for each particular TAG updated.
+
+        ${ACTION_DIAGRAM_USAGE_MD}
+
+        > * Review the outputs provided by the documentation of the action.yaml.
+
+        ${ACTION_DIAGRAM_REUSE_MD}
+
+        ---
+        
+        ## 🛡️ Purpose of the Mirror
+        
+        Mirroring enhances:
+        
+        - **Security** — protects against supply-chain attacks by controlling upstream versions.
+        - **Reliability** — ensures availability even if the upstream repository is changed, renamed, or removed.
+        - **Compliance** — provides an auditable trail of usage, approvals, and updates.
+        
+        ---
+        
+        ## 👥 Responsible Team
+        
+        The following team manages governance, mirroring, pinning, updates, and compliance reviews for this specific action mirror. 
+
+        > [!TIP]
+        > * In the future, this is the team to also receive Security notifications about anything regarding this mirror.
+        
+        ${team}
+        
+        ---
+        
+        ## 🎫 Ticket
+
+        - **Request Ticket:**  
+          ${ticket}
+
+        - **Requester:**  
+          @${requester}  
+
+        - **Automation:**  
+          ${automation}
+
+        EOF
+        echo "Generated mirror record markdown: ${OUTPUT_MD}"
+        echo "* Docs Generated at ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/${{ inputs.output-dir }}/${ORG}/${REPO}/README.md" >> $GITHUB_STEP_SUMMARY
+        cat ${OUTPUT_MD} >> $GITHUB_STEP_SUMMARY
+
+        if [ -f ${OUTPUT_MD} ]; then
+          echo "dir-path=${{ inputs.output-dir }}/${ORG}/${REPO}" >> $GITHUB_OUTPUT
+
+        else
+          echo "ERROR: Couldn't generate the record file! Please report this failure after reviewing the logs!"
+          exit 1
+        fi

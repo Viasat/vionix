@@ -28,16 +28,32 @@ on:
           description: "If the PR should pass even if the linter failed"
           required: false
           type: boolean
-          # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
           default: false
+
+      private-repo-token:
+          description: "For private repos, just use the deploy token to clone the repo"
+          required: false
+          type: string
 
 jobs:
   lint:
     name: 🚨 lint
     runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+    permissions:
+      # Permissions required by the PR commmenter action
+      # https://github.com/marocchino/sticky-pull-request-comment?tab=readme-ov-file#sticky-pull-request-comment
+      pull-requests: write
+
     steps:
-      - name: Checkout the current sources
-        uses: actions/checkout@v3.5.3
+      - name: Checkout the current sources of repos without token
+        if: ${{ inputs.private-repo-token == '' }}
+        uses: actions/checkout@v4.2.2
+
+      - name: Checkout the current sources with secret GITOPS_GITHUB_DEPLOY_PAT
+        if: ${{ inputs.private-repo-token != '' }}
+        uses: actions/checkout@v4.2.2
+        with:
+          token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
 
       - name: Generate md report Check workflow files under .github/workflows using linter
         shell: bash
@@ -48,7 +64,7 @@ jobs:
         # https://github.com/rhysd/actionlint/blob/main/docs/checks.md#check-shellcheck-integ
         run: |
           echo "Preparing the report linter in .md format"
-          docker run -v $(pwd):$(pwd) -w $(pwd) dockerhub.docker.<artifactory-host>/rhysd/actionlint:1.6.26 -shellcheck= -format '{{range $err := .}}### Error at line {{$err.Line}}, col {{$err.Column}} of `{{$err.Filepath}}`\n\n{{$err.Message}}\n\n```\n{{$err.Snippet}}\n```\n\n{{end}}' > workflows-linter.md || true
+          docker run -v $(pwd):$(pwd) -w $(pwd) dockerhub.docker.<artifactory-host>/rhysd/actionlint:1.6.26 -ignore 'SC2086:' -shellcheck= -format '{{range $err := .}}### Error at line {{$err.Line}}, col {{$err.Column}} of `{{$err.Filepath}}`\n\n{{$err.Message}}\n\n```\n{{$err.Snippet}}\n```\n\n{{end}}' > workflows-linter.md || true
           ls -la workflows-linter.md
 
       - name: Enrich the generated md report
@@ -93,6 +109,10 @@ jobs:
             echo "$line"
 
           done < workflows-linter.md > new-report.md
+          
+          if ! [ -s workflows-linter.md ]; then
+            echo "No linting problems found!" >> new-report.md
+          fi
 
           echo "# 🚨️ Github Actions Lint" >> header.md
           echo "> **Formatted by the Vionix DevSecOps Platform**" >> header.md
@@ -106,7 +126,7 @@ jobs:
           mv -v workflows-linter.md-max workflows-linter.md
 
       - name: Add Lint PR Comment
-        uses: marocchino/sticky-pull-request-comment@v2.8.0
+        uses: marocchino/sticky-pull-request-comment@v2.9.1
         if: ${{ always() && github.event_name == 'pull_request' }}
         with:
           header: github-action-lint
@@ -118,10 +138,10 @@ jobs:
           cat workflows-linter.md >> $GITHUB_STEP_SUMMARY
 
       - name: Checkout Vionix Platform workflows
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           repository: Viasat/vionix
-          ref: master
+          ref: main
           path: ./platform-actions
           # https://github.com/stefanzweifel/git-auto-commit-action#push-to-protected-branches
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -132,11 +152,14 @@ jobs:
         env:
           MATCHER: actionlint
         run: |
-          ls -laR ./platform-actions/.github
-          if [ -f ./platform-actions/.github/${MATCHER}-problem-matcher.json ]; then
-            echo "Will use the problem matcher ./platform-actions/.github/${MATCHER}-problem-matcher.json"
-            cat ./platform-actions/.github/${MATCHER}-problem-matcher.json | jq
-            echo "::add-matcher::./platform-actions/.github/${MATCHER}-problem-matcher.json"
+          echo "Current list of problem matchers in the DevSecOps Platform"
+          ls -laR ./platform-actions/problem-matchers
+          
+          echo "Verifying if the provided matcher ${MATCHER} exists at ./platform-actions/problem-matchers/${MATCHER}-problem-matcher.json"
+          if [ -f ./platform-actions/problem-matchers/${MATCHER}-problem-matcher.json ]; then
+            echo "Will use the problem matcher ./platform-actions/problem-matchers/${MATCHER}-problem-matcher.json"
+            cat ./platform-actions/problem-matchers/${MATCHER}-problem-matcher.json | jq
+            echo "::add-matcher::./platform-actions/problem-matchers/${MATCHER}-problem-matcher.json"
           fi
 
       # This requires the problem matcher to be installed

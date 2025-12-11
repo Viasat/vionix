@@ -1,0 +1,126 @@
+name: actions-runner-ip-probe
+description: shows the current private and public IP addresses, showing suggestions of possible CIDRs
+runs:
+  using: composite
+  steps:
+    - name: Probe private/public IPs and suggest CIDRs
+      id: probe
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # ---------- Private IPs (IPv4) ----------
+        # All global-scope IPv4 addresses on the box, space-separated
+        mapfile -t PRIV4S < <(ip -o -4 addr show scope global | awk '{print $4}' | cut -d/ -f1 | sort -u)
+        PRIVATE_IPS="${PRIV4S[*]-}"
+
+        # Derive candidate private CIDRs:
+        #  - /24: X.Y.Z.0/24
+        #  - /16: X.Y.0.0/16 (useful for known 10.107.x.x / 10.105.x.x patterns)
+        #  - If matches 10.107.* -> include 10.107.0.0/16
+        #  - If matches 10.105.* -> include 10.105.0.0/16
+        private_cidrs=()
+        for ip in "${PRIV4S[@]:-}"; do
+          IFS='.' read -r o1 o2 o3 o4 <<< "$ip" || true
+          if [[ -n "${o1:-}" && -n "${o2:-}" && -n "${o3:-}" ]]; then
+            private_cidrs+=("${o1}.${o2}.${o3}.0/24")
+            private_cidrs+=("${o1}.${o2}.0.0/16")
+          fi
+          if [[ "${o1:-}.${o2:-}" == "10.107" ]]; then
+            private_cidrs+=("10.107.0.0/16")
+          fi
+          if [[ "${o1:-}.${o2:-}" == "10.105" ]]; then
+            private_cidrs+=("10.105.0.0/16")
+          fi
+        done
+        # unique + keep order
+        PRIVATE_CIDRS_SUGGESTIONS="$(printf "%s\n" "${private_cidrs[@]:-}" | awk '!seen[$0]++' | paste -sd, -)"
+
+        # ---------- Public IP (IPv4) ----------
+        # Try DNS-based first (no HTTP), then fallbacks
+        PUBLIC_IP=""
+        try_get_public_ip() {
+          local candidate=""
+          # OpenDNS
+          candidate="$(dig +short myip.opendns.com @resolver1.opendns.com || true)"
+          [[ -n "$candidate" ]] && echo "$candidate" && return 0
+          # Cloudflare
+          candidate="$(dig +short TXT whoami.cloudflare @1.1.1.1 | tr -d '"' || true)"
+          [[ -n "$candidate" ]] && echo "$candidate" && return 0
+          # HTTP fallbacks
+          for svc in "https://ifconfig.me/ip" "https://api.ipify.org" "https://icanhazip.com"; do
+            candidate="$(curl -fsS --max-time 3 "$svc" | tr -d '[:space:]' || true)"
+            if [[ "$candidate" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "$candidate"
+              return 0
+            fi
+          done
+          return 1
+        }
+        if PUBLIC_IP="$(try_get_public_ip)"; then
+          :
+        else
+          PUBLIC_IP=""
+        fi
+
+        # ---------- Public CIDR suggestions ----------
+        #  - /32 exact allowlist (most precise)
+        #  - /24 same first 3 octets (useful when egress may vary inside a small range)
+        PUBLIC_CIDRS_SUGGESTIONS=""
+        if [[ -n "$PUBLIC_IP" ]]; then
+          IFS='.' read -r p1 p2 p3 p4 <<< "$PUBLIC_IP"
+          if [[ -n "${p1:-}" && -n "${p2:-}" && -n "${p3:-}" && -n "${p4:-}" ]]; then
+            PUBLIC_CIDRS_SUGGESTIONS="${PUBLIC_IP}/32,${p1}.${p2}.${p3}.0/24"
+          else
+            PUBLIC_CIDRS_SUGGESTIONS="${PUBLIC_IP}/32"
+          fi
+        fi
+
+        # ---------- Outputs ----------
+        echo "private_ips=${PRIVATE_IPS}" >> "$GITHUB_OUTPUT"
+        echo "private_cidrs_suggestions=${PRIVATE_CIDRS_SUGGESTIONS}" >> "$GITHUB_OUTPUT"
+        echo "public_ip=${PUBLIC_IP}" >> "$GITHUB_OUTPUT"
+        echo "public_cidrs_suggestions=${PUBLIC_CIDRS_SUGGESTIONS}" >> "$GITHUB_OUTPUT"
+
+        # ---------- Summary ----------
+        {
+          echo "## Runner IP & CIDR Probe"
+          echo ""
+          echo "**Hostname:** \`$(hostname)\`"
+          echo ""
+          echo "### Private IPs (detected)"
+          if [[ -n "$PRIVATE_IPS" ]]; then
+            echo ""
+            for ip in $PRIVATE_IPS; do
+              echo "- \`$ip\`"
+            done
+          else
+            echo "- _None detected_"
+          fi
+          echo ""
+          echo "### Private CIDR Candidates"
+          echo "- ${PRIVATE_CIDRS_SUGGESTIONS:-_None_}"
+          echo ""
+          echo "### Public IP (egress)"
+          echo "- ${PUBLIC_IP:-_Not detected (no egress?)_}"
+          echo ""
+          echo "### Public CIDR Candidates"
+          if [[ -n "$PUBLIC_CIDRS_SUGGESTIONS" ]]; then
+            echo "- ${PUBLIC_CIDRS_SUGGESTIONS}"
+          else
+            echo "- _None (no public IP detected)_"
+          fi
+          echo ""
+          echo "> Notes:"
+          echo "> - Use the **/32** public CIDR for the tightest allowlist to the Azure S3-compatible endpoint."
+          echo "> - If your egress IPs are from a small pool, temporarily allowing the suggested **/24** can help while final ranges are being confirmed."
+          echo "> - For private networks like **10.107.x.x** (test) and **10.105.x.x** (prod), the pre-filled **/16** candidates are included for convenience."
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Show outputs
+      shell: bash
+      run: |
+        echo "private_ips: ${{ steps.probe.outputs.private_ips }}"
+        echo "private_cidrs_suggestions: ${{ steps.probe.outputs.private_cidrs_suggestions }}"
+        echo "public_ip: ${{ steps.probe.outputs.public_ip }}"
+        echo "public_cidrs_suggestions: ${{ steps.probe.outputs.public_cidrs_suggestions }}"

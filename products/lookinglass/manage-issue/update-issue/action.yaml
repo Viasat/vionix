@@ -1,0 +1,54 @@
+name: |
+  Manages the issue properties and labels
+description: |
+  This is to manage the repos.txt records
+inputs:
+  github-token:
+    description: Github token
+    required: true
+    default: upsert
+  repository-owner-type:
+    description: if it is an org or a user
+    required: true
+  action-owner-verified:
+    description: if it is an action whose marketplace page shows as verified org creator
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Add label for the user type
+      if: inputs.repository-owner-type == 'user'
+      uses: octokit/request-action@v2.x
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      with:
+        route: POST /repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels
+        labels: '["🤜🤛 Open-source Dev"]'
+
+    - name: Add label for the org type
+      if: inputs.repository-owner-type == 'org'
+      uses: octokit/request-action@v2.x
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      with:
+        route: POST /repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels
+        labels: '["👔 Organization Dev"]'
+
+    - name: Add label for the verified action
+      if: inputs.action-owner-verified == 'true'
+      uses: octokit/request-action@v2.x
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      with:
+        route: POST /repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels
+        labels: '["☑️ Verified marketplace"]'
+
+    - name: Add label for the unverified action
+      if: inputs.action-owner-verified == 'false'
+      uses: octokit/request-action@v2.x
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      with:
+        route: POST /repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels
+        labels: '["💁 Unverified marketplace"]'

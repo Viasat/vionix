@@ -1,0 +1,928 @@
+###
+### NOTE: with the help of a github.com secret.GHA_GITHUB_DOTCOM_PROBE_PAT to bypass API rate limit TODO: move to vault
+###
+name: |
+  Repository Creation: Validate public repo information
+description: |
+  Action used to validate issue-ops requests around creating GitHub repositories.
+
+inputs:
+  authentication:
+    description: Method to authenticate client; either 'app' or 'token'
+    required: true
+  application-id:
+    description: Application ID of GitHub App, used if `authentication` is 'app'
+    required: false
+  application-private-key:
+    description: Private SSH key of GitHub App, used if `authentication` is 'app'
+    required: false
+  github-token:
+    description: GitHub token, used if `authentication` is 'token'
+    required: false
+  github-dotcom-token:
+    description: GitHub token for github.com probe of orgs and users
+    required: true
+  team-assign:
+    description: GitHub team slug for assigning issue
+    required: true
+  team-mention:
+    description: Whether to mention the team
+    default: "true"
+    required: false
+  mirror-repo:
+    description: Whether or not this is a mirror
+    default: "false"
+    required: false
+  issue-labels:
+    description: The list of labels that are in the current issue
+    default: ""
+    required: false
+  current-operation:
+    description: Whether or not this action has been called before during the process
+    default: "validate"
+    required: false
+
+outputs:
+  repository-init:
+    value: ${{ steps.action-metadata.outputs.repository-init }}
+  repository-access:
+    value: ${{ steps.action-metadata.outputs.repository-access }}
+  repository-assignments:
+    value: ${{ steps.action-metadata.outputs.repository-assignments }}
+  repository-description:
+    value: ${{ steps.action-metadata.outputs.repository-description }}
+  repository-name:
+    value: ${{ steps.action-metadata.outputs.repository-name }}
+  repository-owner:
+    value: ${{ steps.action-metadata.outputs.repository-owner }}
+  repository-visibility:
+    value: ${{ steps.action-metadata.outputs.repository-visibility }}
+  repository-url:
+    value: ${{ steps.action-metadata.outputs.repository-url }}
+  repository-owner-type:
+    value: ${{ steps.action-metadata.outputs.repository-owner-type }}
+  repository-owner-is-verified:
+    value: ${{ steps.action-metadata.outputs.repository-owner-is-verified }}
+  action-owner-verified:
+    value: ${{ steps.action-metadata.outputs.action-owner-verified }}
+  action-repo-default-branch:
+    value: ${{ steps.action-metadata.outputs.action-repo-default-branch }}
+  action-file-name:
+    value: ${{ steps.action-metadata.outputs.action-file-name }}
+  action-repo-marketplace-url:
+    value: ${{ steps.action-metadata.outputs.action-repo-marketplace-url }}
+  action-md-path:
+    value: ${{ steps.action-metadata.outputs.action-md-path }}
+  action-post-mirror-plan-path:
+    value: ${{ steps.action-metadata.outputs.action-post-mirror-plan-path }}
+  egress-findings-json:
+    value: ${{ steps.action-metadata.outputs.egress-findings-json }}
+  runtime-correlation-json:
+    value: ${{ steps.action-metadata.outputs.runtime-correlation-json }}
+  forced:
+    value: ${{ steps.action-metadata.outputs.forced }}
+  errors:
+    value: ${{ steps.action-metadata.outputs.errors }}
+  notices:
+    value: ${{ steps.action-metadata.outputs.notices }}
+  issue-number:
+    value: ${{ github.event.issue.number }}
+  action-inputs-json:
+    value: ${{ steps.action-metadata.outputs.action-inputs-json }}
+
+runs:
+  using: composite
+  steps:
+    - name: Authenticate
+      id: authenticate
+      uses: Viasat/vionix/products/lookinglass/manage-repo/authenticate@main
+      with:
+        authentication: ${{ inputs.authentication }}
+        application-id: ${{ inputs.application-id }}
+        application-private-key: ${{ inputs.application-private-key }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Delete control labels if they exist
+      shell: bash
+      run: |
+        echo "Delete the label '❌ Validation failed'"
+        curl -L \
+          -X DELETE \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ steps.authenticate.outputs.token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels/%E2%9D%8C%20Validation%20failed || true
+
+        echo "Delete the label '✅ Valid Repo'"
+        curl -L \
+          -X DELETE \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ steps.authenticate.outputs.token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels/%E2%9C%85%20Valid%20Repo || true
+
+    - name: Parse issue form
+      id: parse
+      uses: zentered/issue-forms-body-parser-action@v1.4.5
+
+    - name: Record issue form results
+      uses: actions/github-script@v6
+      env:
+        ISSUE_FORM_JSON: ${{ steps.parse.outputs.data }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const issueForm = JSON.parse(process.env.ISSUE_FORM_JSON);
+          const jsonPretty = JSON.stringify(issueForm, null, 2);
+          const body = `
+          Nice!  Let's validate the issue form so we can get this thing done!
+
+          <details>
+            <summary>Issue Form Payload</summary>
+
+            \`\`\`json
+            ${jsonPretty}
+            \`\`\`
+          </details>
+          `;
+          github.rest.issues.createComment({
+            ...context.repo,
+            issue_number: context.issue.number,
+            body
+          });
+
+    - name: Show form event metadata
+      id: show-form-event-metadata
+      uses: Viasat/vionix/products/lookinglass/manage-issue/show-form-event-metadata@main
+
+    - name: Retrieve just the org name and repo name
+      id: some-metadata
+      uses: actions/github-script@v6
+      env:
+        ISSUE_FORM_JSON: ${{ steps.parse.outputs.data }}
+      with:
+        script: |
+          const issueForm = JSON.parse(process.env.ISSUE_FORM_JSON);
+          // Now generate the repo name from the form
+          const repoUrlRaw = issueForm['repository-url'].text;
+          const repoUrl = repoUrlRaw.replace(/\.git$/,'').replace(/[<>]/g,'');
+          core.setOutput("upstream-repo-url", repoUrl);
+
+    - name: Convert upstream action url to Mermaid diagram from the current default branch by reading its action.yaml
+      id: action-diagram
+      uses: Viasat/vionix/actions/github/mermaid-diagrams/gh-action@main
+      with:
+        org-repo-url: ${{ steps.some-metadata.outputs.upstream-repo-url }}
+        github-token: ${{ inputs.github-dotcom-token }}
+
+    - name: Validate issue form input
+      id: action-metadata
+      uses: actions/github-script@v7
+      env:
+        ISSUE_FORM_JSON: ${{ steps.parse.outputs.data }}
+        ISSUE_OBJ_JSON: ${{ toJson(github.event.issue) }}
+        ISSUE_LABELS_JSON: ${{ toJson(github.event.issue.labels.*.name) }}
+        GHA_GITHUB_DOTCOM_PROBE_PAT: ${{ inputs.github-dotcom-token }}
+        ACTION_DIAGRAM_MD: ${{ steps.action-diagram.outputs.mermaid }}
+        ACTION_DIAGRAM_USAGE_MD: ${{ steps.action-diagram.outputs.usage }}
+        ACTION_DIAGRAM_REUSE_MD: ${{ steps.action-diagram.outputs.reuse }}
+        # this happens after the validation issue ops.. When calling from create, then it is validated before
+        CURRENT_OPERATION: ${{ inputs.current-operation }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        result-encoding: json
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+          const os = require('os');
+          const { execFileSync } = require('child_process');
+
+          const Type = Object.freeze({ ORG:'org', USER:'user' });
+
+          function safeEnv(n,f=''){ return process.env[n] || f; }
+
+          async function fetchText(url, useToken=true, htmlIfGitHub=true){
+            const headers={ 'X-GitHub-Api-Version':'2022-11-28' };
+            headers.Accept = (htmlIfGitHub && url.startsWith('https://github.com/')) ? 'text/html' : 'application/vnd.github+json';
+            if(useToken){
+              const token = process.env.GHA_GITHUB_DOTCOM_PROBE_PAT || process.env.GITHUB_TOKEN;
+              if(!token) throw new Error('Missing PAT');
+              headers.Authorization = `Bearer ${token}`;
+            }
+            const res = await fetch(url,{headers});
+            if(!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
+            return res.text();
+          }
+          async function fetchJson(url, useToken=true){ return JSON.parse(await fetchText(url,useToken,false)); }
+
+          async function fetchGithubOrgOrUser(org){
+            try { return [Type.ORG, await fetchJson(`https://api.github.com/orgs/${org}`)]; }
+            catch { return [Type.USER, await fetchJson(`https://api.github.com/users/${org}`)]; }
+          }
+          function isOrgUserVerified(ent){ return !!(ent && ent.is_verified === true); }
+
+          function parseOrgRepo(repoUrl){
+            const u = new URL(repoUrl);
+            const parts = u.pathname.split('/').filter(Boolean);
+            if(parts.length>=2 && u.hostname==='github.com') return [parts[0], parts[1]];
+            throw new Error(`Invalid GitHub repository URL: ${repoUrl}`);
+          }
+          async function fetchRepositoryMetadata(org, repo){
+            return fetchJson(`https://api.github.com/repos/${org}/${repo}`);
+          }
+
+          async function fetchActionYaml(org, repo, branch){
+            const listData = await fetchJson(`https://api.github.com/repos/${org}/${repo}/contents?ref=${branch}`);
+            const actionFile = listData.find(f => f.name==='action.yml' || f.name==='action.yaml');
+            if(!actionFile) throw new Error('No action.yml/action.yaml at repo root.');
+            const fileData = await fetchJson(`https://api.github.com/repos/${org}/${repo}/contents/${actionFile.name}?ref=${branch}`);
+            if(!fileData.content) throw new Error('Missing base64 content for action metadata file.');
+            const yamlText = Buffer.from(fileData.content,'base64').toString('utf-8');
+
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(),'yq-'));
+            const yamlPath = path.join(tmpDir, actionFile.name);
+            fs.writeFileSync(yamlPath, yamlText, 'utf-8');
+            let obj={};
+            try {
+              const jsonOut = execFileSync('yq',['-o=json','.',yamlPath],{encoding:'utf-8'});
+              obj = JSON.parse(jsonOut);
+            } catch(e){
+              console.warn(`yq parse failed: ${e.message}`);
+            } finally {
+              try { fs.unlinkSync(yamlPath); } catch {}
+              try { fs.rmdirSync(tmpDir); } catch {}
+            }
+            return { name: actionFile.name, yaml: yamlText, obj };
+          }
+
+          function deriveMarketplaceInfo(actionName){
+            const transformed = (actionName||'').toLowerCase().replace(/\s+/g,'-');
+            return { transformed, marketplaceUrl:`https://github.com/marketplace/actions/${transformed}` };
+          }
+          async function isMarketplaceVerified(marketplaceUrl){
+            try {
+              const html = await fetchText(marketplaceUrl,false,true);
+              const token='"isVerifiedOwner": true';
+              return { listed: html.includes('<title>'), verified: html.includes(token), rawDetectedToken: token };
+            } catch { return { listed:false, verified:false, rawDetectedToken:null }; }
+          }
+
+          const suspiciousPatterns = [
+            { name:'fetch', regex:/\bfetch\s*\(/ },
+            { name:'axios', regex:/\baxios\b/ },
+            { name:'http.request', regex:/\bhttp\.request\s*\(/ },
+            { name:'https.request', regex:/\bhttps\.request\s*\(/ },
+            { name:'curl', regex:/\bcurl\b/ },
+            { name:'wget', regex:/\bwget\b/ },
+            { name:'net.connect', regex:/\bnet\.connect\s*\(/ },
+            { name:'tls.connect', regex:/\btls\.connect\s*\(/ },
+            { name:'XMLHttpRequest', regex:/XMLHttpRequest/ }
+          ];
+          function isCodePath(p){ return /\.(m?js|cjs|ts|tsx|sh|bash|zsh|ps1)$/i.test(p); }
+
+          async function fetchTree(owner, repo, branch){
+            return fetchJson(`https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`);
+          }
+          async function fetchFileContent(owner, repo, filePath){
+            const data = await fetchJson(`https://api.github.com/repos/${owner}/${repo}/contents/${encodeURIComponent(filePath)}`);
+            if(!data.content) return '';
+            return Buffer.from(data.content,'base64').toString('utf-8');
+          }
+
+          function scanForEgress(content, filePath){
+            const lines = content.split(/\r?\n/);
+            const findings=[];
+            lines.forEach((line,idx)=>{
+              suspiciousPatterns.forEach(p=>{
+                if(p.regex.test(line)){
+                  findings.push({ file:filePath, line:idx+1, pattern:p.name, snippet: line.trim().slice(0,180) });
+                }
+              });
+            });
+            return findings;
+          }
+
+          async function performEgressScan(owner, repo, branch){
+            let treeData;
+            try { treeData = await fetchTree(owner, repo, branch); }
+            catch(e){
+              return {
+                repo:`${owner}/${repo}`, branch,
+                totalFilesScanned:0,totalMatches:0,filesWithFindings:0, findings:[],
+                generatedAt:new Date().toISOString(), error:e.message
+              };
+            }
+            const tree = treeData.tree || [];
+            const candidate = tree.filter(t=>t.type==='blob' && isCodePath(t.path));
+            const allFindings=[];
+            for(const blob of candidate){
+              try {
+                const content = await fetchFileContent(owner, repo, blob.path);
+                allFindings.push(...scanForEgress(content, blob.path));
+              } catch(e){ console.log(`Skip ${blob.path}: ${e.message}`); }
+            }
+            return {
+              repo:`${owner}/${repo}`,
+              branch,
+              totalFilesScanned:candidate.length,
+              totalMatches:allFindings.length,
+              filesWithFindings:[...new Set(allFindings.map(f=>f.file))].length,
+              findings:allFindings,
+              generatedAt:new Date().toISOString()
+            };
+          }
+
+          // SBOM support
+          async function fetchRepoSbom(owner, repo){
+            const url = `https://api.github.com/repos/${owner}/${repo}/dependency-graph/sbom`;
+            console.log(`[SBOM] Fetching SPDX SBOM from ${url}`);
+            try {
+              const txt = await fetchText(url, true, false);
+              const parsed = JSON.parse(txt);
+              console.log(`[SBOM] Successfully fetched SBOM. spdxVersion=${parsed.spdxVersion || 'unknown'}`);
+              return parsed;
+            } catch (e){
+              console.log(`[SBOM] SBOM fetch failed: ${e.message}`);
+              return null;
+            }
+          }
+          function parseSpdxPackagesFromSbom(spdx){
+            if(!spdx || !spdx.spdxVersion) {
+              console.log('[SBOM] Invalid or missing SPDX document; skipping.');
+              return [];
+            }
+            const pkgs = Array.isArray(spdx.packages) ? spdx.packages : [];
+            console.log(`[SBOM] SPDX packages discovered: ${pkgs.length}`);
+            return pkgs.map(p => ({
+              name: p.name || '',
+              version: p.versionInfo || '',
+              supplier: p.supplier || '',
+              externalRefs: Array.isArray(p.externalRefs) ? p.externalRefs : [],
+              downloadLocation: p.downloadLocation || '',
+              scope: p.scope || '',
+              typeHint: p.primaryPackagePurpose || ''
+            }));
+          }
+          function inferEcosystemFromExternalRefs(externalRefs){
+            const purl = externalRefs.find(r => r.referenceType === 'purl' && typeof r.referenceLocator === 'string');
+            if (!purl) return '';
+            const loc = purl.referenceLocator;
+            if (loc.startsWith('pkg:npm')) return 'npm';
+            if (loc.startsWith('pkg:pypi')) return 'pypi';
+            if (loc.startsWith('pkg:maven')) return 'maven';
+            if (loc.startsWith('pkg:nuget')) return 'nuget';
+            if (loc.startsWith('pkg:gem')) return 'rubygems';
+            if (loc.startsWith('pkg:cargo')) return 'crates';
+            if (loc.startsWith('pkg:go')) return 'go';
+            return 'unknown';
+          }
+          function filterActionImplementationDeps(spdxPackages, actionObj, repoTree){
+            const isNodeAction = !!(actionObj?.runs?.main);
+            const hasPackageJson = !!(repoTree || []).some(t => t.path === 'package.json' && t.type === 'blob');
+            console.log(`[SBOM] Action type detection: isNodeAction=${isNodeAction}, hasPackageJson=${hasPackageJson}`);
+            if (!isNodeAction || !hasPackageJson) {
+              console.log('[SBOM] Not a JS action or no package.json present. Skipping implementation deps.');
+              return [];
+            }
+            const npmPkgs = spdxPackages.filter(p => inferEcosystemFromExternalRefs(p.externalRefs) === 'npm');
+            console.log(`[SBOM] NPM packages filtered from SPDX: ${npmPkgs.length}`);
+            return npmPkgs.map(p => {
+              const eco = inferEcosystemFromExternalRefs(p.externalRefs);
+              let type = 'unknown';
+              if (p.scope && p.scope.toLowerCase() === 'required') type = 'direct';
+              return { name: p.name, ecosystem: eco || '', version: p.version, type };
+            });
+          }
+          function extractDirectDepsFromPackageJson(pkgJsonText){
+            try {
+              const obj = JSON.parse(pkgJsonText);
+              const names = [
+                ...Object.keys(obj.dependencies || {}),
+                ...Object.keys(obj.peerDependencies || {}),
+                ...Object.keys(obj.optionalDependencies || {})
+              ];
+              console.log(`[SBOM] package.json parsed. Top-level direct deps: ${names.length}`);
+              return new Set(names);
+            } catch(e){
+              console.log(`[SBOM] package.json parse failed: ${e.message}`);
+              return new Set();
+            }
+          }
+          function correlateDirectVsTransitive(sbomDeps, directNameSet){
+            const result = sbomDeps.map(d => {
+              if (d.ecosystem === 'npm' && directNameSet.has(d.name)) return { ...d, type: 'direct' };
+              if (!d.type || d.type === 'unknown') return { ...d, type: 'transitive' };
+              return d;
+            });
+            const directCount = result.filter(d => d.type === 'direct').length;
+            const transCount = result.filter(d => d.type === 'transitive').length;
+            console.log(`[SBOM] Classified deps. direct=${directCount}, transitive=${transCount}`);
+            return result;
+          }
+          function buildSbomTable(deps){
+            if(!deps.length) {
+              console.log('[SBOM] No action implementation dependencies to show.');
+              return '| (none) | | | |';
+            }
+            const rows = deps.map(d => `| ${d.name} | ${d.ecosystem || ''} | ${d.version || ''} | ${d.type || 'unknown'} |`);
+            console.log(`[SBOM] Final SBOM table rows: ${deps.length}`);
+            return [
+              '| Name | Ecosystem | Version | Type |',
+              '|------|-----------|---------|------|',
+              ...rows
+            ].join('\n');
+          }
+
+          function tableEgress(findings){
+            if(!findings.length) return '| (none detected) | | | |';
+            return findings.map(f=>`| ${f.file} | ${f.line} | ${f.pattern} | ${f.snippet.replace(/\|/g,'\\|')} |`).join('\n');
+          }
+
+          function buildActionMarkdown(p){
+            const egressRows = tableEgress(p.egressSummary.findings);
+            const topicsText = (Array.isArray(p.topics) && p.topics.length) ? p.topics.join(', ') : '(none)';
+            return `# GitHub Action Evaluation: ${p.actionName}
+
+          ## 1. Repository Properties
+          - Action Name: ${p.actionName}
+          - Repository: https://github.com/${p.org}/${p.repo}
+          - Mirror Internal (proposed): ${process.env.GITHUB_SERVER_URL}/${p.mirrorOrg}/${p.mirrorName}
+          - License: ${p.licenseName || 'Unknown'}
+          - Default Branch: ${p.defaultBranch}
+          - Marketplace URL: ${p.marketplaceUrl}
+          - Listed in Marketplace: ${p.marketplaceListed ? 'Yes' : 'No'}
+          - Verified in Marketplace: ${p.marketplaceVerified ? 'Yes' : 'No'}
+          - Owner Account Type: ${p.ownerType}
+          - Owner Verified Account: ${p.ownerVerified ? 'Yes' : 'No'}
+          - Primary Language: ${p.primaryLanguage || 'Unknown'}
+          - Topics: ${topicsText}
+          - Stars: ${p.stars} | Forks: ${p.forks} | Open Issues: ${p.openIssues} | Watchers: ${p.watchers}
+
+          ## 2. Actions Properties
+          - Action Metadata File: \`${p.actionFileName}\`
+          - Uses Distribution Artifact: ${p.distReferenced ? 'Yes' : 'No'}
+          - Action Type: Node.js
+          - Entrypoint: ${p.distReferenced ? 'dist/index.js (compiled)' : '(direct script)'}
+          - Build System: ${p.distReferenced ? 'TS/JS transpilation to dist artifact' : 'No build artifact detected'}
+
+          ## 3. Inputs
+
+          > * Review the inputs
+          
+          ${p.inputsTable}
+
+          ${process.env.ACTION_DIAGRAM_USAGE_MD}
+
+          ## 4. Outputs
+
+          > * Review the outputs
+
+          ${p.outputsTable}
+
+          ## 5. In/Out Diagram
+
+          ${process.env.ACTION_DIAGRAM_REUSE_MD}
+
+          > [!TIP]
+          > * Understanding the in/out of the action will help you and others decide if this is the best option for this use case.
+
+          ${process.env.ACTION_DIAGRAM_MD}
+
+          ## 6. Static Egress Heuristic (Preliminary)
+          Summary:
+          - Total Files Scanned: ${p.egressSummary.totalFilesScanned}
+          - Files With Potential Egress: ${p.egressSummary.filesWithFindings}
+          - Total Matches: ${p.egressSummary.totalMatches}
+
+          | File | Line | Pattern | Snippet |
+          |------|------|---------|---------|
+          ${egressRows}
+
+          NOTE: Heuristic-only. Dynamic, sidecar-based capture is pending (see post-mirror plan).
+
+          ## 7. SBOM (Action Implementation Dependencies)
+          ${p.sbomTable}
+
+          ## 8. Mirroring Justification and Current validation
+          > ${p.justification}
+
+          Visibility Requested: ${p.visibility}
+          Force Label Present: ${p.forceLabel ? 'Yes' : 'No'}
+
+          ## 9. Recommendation
+          - If unverified: proceed with mirror oversight.
+          - Perform dist integrity & provenance review.
+          - Schedule dynamic eBPF-based network capture post-mirror.
+
+          Generated at: ${p.generatedAtISO}
+          `;
+          }
+
+          function buildPostMirrorPlanMarkdown(corr, actionName, orgName, repoName, mirrorName){
+            const schema = {
+              schema_version:'1.0.0',
+              event:{timestamp:'ISO8601',workflow:'string',job:'string',run_id:'number',attempt:'number'},
+              action_identity:{upstream_org:'string',upstream_repo:'string',upstream_action_name:'string',mirror_repo_name:'string'},
+              network_event:{time:'ISO8601',exe:'string',pid:'number',parent_pid:'number',protocol:'tcp|udp|other',
+                direction:'outbound|inbound',remote_address:'IP',remote_port:'number',dns_query:'string|null',
+                tls_sni:'string|null',data_volume_bytes:'number',classification:'artifact_download|api_call|git_ops|unknown'}
+            };
+            return `# Post-Mirror Dynamic Egress Capture Plan
+
+          This mirrored action (${orgName}/${repoName} -> ${mirrorName}) requires a dynamic network observability pass to catalog actual outbound connections during real workflow execution.
+
+          ## 1. Rationale
+          Static scanning (regex/semi-static heuristic) is insufficient:
+          - Actions may spawn child processes or use indirect loaders.
+          - Docker / composite / shell steps can perform hidden network calls.
+          - Transpiled artifacts (dist) may differ from source.
+
+          ## 2. Correlation Identifiers (Captured Now)
+          \`\`\`json
+          ${JSON.stringify(corr,null,2)}
+          \`\`\`
+
+          ## 3. Dynamic Capture Strategy (Runner Sidecar)
+          Implement a privileged sidecar (Tracee / Tetragon / Falco).
+
+          ## 4. Proposed Telemetry JSON Schema
+          \`\`\`json
+          ${JSON.stringify(schema,null,2)}
+          \`\`\`
+
+          Generated at: ${new Date().toISOString()}
+          `;
+          }
+
+          async function main(){
+            const issueForm = JSON.parse(process.env.ISSUE_FORM_JSON);
+            const issueObj = JSON.parse(process.env.ISSUE_OBJ_JSON || '{}');
+            const issueLabels = JSON.parse(process.env.ISSUE_LABELS_JSON || '[]');
+
+            const access = issueForm['repository-access'].text;
+            const justification = issueForm['repository-justification'].text;
+            const visibility = issueForm['repository-visibility'].text.toLowerCase();
+            const owner = issueForm['repository-owner'].text;
+            const repoType = issueForm['repository-type'].text;
+            const repoUrlRaw = issueForm['repository-url'].text;
+            const repoUrl = repoUrlRaw.replace(/\.git$/,'').replace(/[<>]/g,'');
+
+            let errors=[]; let notices=[];
+            let orgName, repoName, mirrorRepoName;
+            try { 
+              [orgName, repoName] = parseOrgRepo(repoUrl); 
+              mirrorRepoName = `${orgName}-${repoName}`;
+
+            } catch(e) {
+              errors.push(`Parse error for '${repoUrl}': ${e.message}`); 
+            }
+
+            core.setOutput('repository-owner-type','');
+            core.setOutput('repository-owner-is-verified',false);
+            core.setOutput('action-file-name','');
+            core.setOutput('action-repo-default-branch','');
+            core.setOutput('action-repo-marketplace-url','');
+            core.setOutput('action-owner-verified',false);
+            core.setOutput('forced',false);
+
+            if (justification === '*No response*'){
+              errors.push(`Justification required for visibility '${visibility}'.`);
+            }
+
+            // check whether the provided owner exists
+            try {
+              console.log(`DEBUG: Checking if the org '${process.env.GITHUB_SERVER_URL}/${owner}' exists...`);
+              await github.rest.orgs.get({ org: owner });
+              console.log(`INFO: The candidate hosting org '${process.env.GITHUB_SERVER_URL}/${owner}' exists!`);
+
+            } catch {
+              console.log(`ERROR: Candidate org ${owner} does NOT exist! Check the settings for the mirror form!`);
+              errors.push(`Repository owner '${owner}' not found internally.`); 
+            }
+
+            if (mirrorRepoName) {
+              try { 
+                console.log(`DEBUG: Checking if the proposed repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' does NOT exist...`);
+                await github.rest.repos.get({ owner, repo: mirrorRepoName });
+                console.log(`ERROR: the proposed mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' exists! We can't create the mirror.`);
+                errors.push(`The proposed mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' exists. Verify if the URL is correct!`); 
+
+              } catch(e) { 
+                if (e.status && e.status !== 404) {
+                  errors.push(`Unexpected error checking existence of ${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}: ${e.message}`);
+                  console.log(`ERROR: couldn't check if the mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}': ${e.message}`);
+
+                } else {
+                  console.log(`INFO: the proposed mirror repo doesn't exist '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}'!`);
+                }
+              }
+            }
+
+            if (errors.length == 0 && repoType === 'github-action-repo' && orgName && repoName) {
+              let defaultBranch = ''; 
+              let actionName = repoName; 
+              let distReferenced = false;
+              let marketplace={ 
+                listed:false, 
+                verified:false 
+              };
+
+              let egressResult={
+                repo:'', branch:'',
+                totalFilesScanned: 0,
+                totalMatches:0,
+                filesWithFindings:0,
+                findings:[],
+                generatedAt: new Date().toISOString()
+              };
+
+              let inputsTable='| (none) |'; let outputsTable='| (none) |';
+              let sbomTable='| (none) | | | |';
+
+              try {
+                const [tType, entity] = await fetchGithubOrgOrUser(orgName);
+                const ownerVerified = isOrgUserVerified(entity);
+                core.setOutput('repository-owner-type', tType);
+                core.setOutput('repository-owner-is-verified', ownerVerified);
+
+                const repoData = await fetchRepositoryMetadata(orgName, repoName);
+                defaultBranch = repoData.default_branch || 'main';
+                core.setOutput('action-repo-default-branch', defaultBranch);
+
+                try {
+                  const { name: actionFileName, yaml: actionYamlText, obj: actionObj } =
+                    await fetchActionYaml(orgName, repoName, defaultBranch);
+                  core.setOutput('action-file-name', actionFileName);
+                  actionName = actionObj.name || repoName;
+
+                  const { marketplaceUrl } = deriveMarketplaceInfo(actionName);
+                  core.setOutput('action-repo-marketplace-url', marketplaceUrl);
+                  marketplace = await isMarketplaceVerified(marketplaceUrl);
+                  core.setOutput('action-owner-verified', marketplace.verified);
+
+                  const runsMainMatch = actionYamlText.match(/^\s*main\s*:\s*['"]?([^'"\n]+)['"]?/m);
+                  const runsMain = runsMainMatch ? runsMainMatch[1] : '';
+                  distReferenced = runsMain && /^dist\//.test(runsMain);
+
+                  // Upstream inputs (expose JSON)
+                  try {
+                    const inputsJson = JSON.stringify(actionObj.inputs || {}, null, 2);
+                    core.setOutput('action-inputs-json', inputsJson);
+                    console.log(`[Inputs] Exposed action-inputs-json with ${Object.keys(actionObj.inputs || {}).length} entries.`);
+                  } catch (e) {
+                    console.log(`[Inputs] Failed to serialize inputs: ${e.message}`);
+                    core.setOutput('action-inputs-json', '{}');
+                  }
+
+                  // Tables
+                  inputsTable = (actionObj.inputs) ? [
+                    '| Name | Description | Required | Default | Secret 🔒 |',
+                    '|------|-------------|----------|---------|-----------|',
+                    ...Object.entries(actionObj.inputs).map(([n,s])=>{
+                      const desc = ((s && s.description)||'').replace(/\|/g,'\\|');
+                      const req = s && s.required ? 'true':'false';
+                      const def = s && s.default!==undefined ? String(s.default):'(none)';
+                      const sec = /token|secret|password|key/i.test(desc) ? '🔒' : '';
+                      return `| ${n} | ${desc} | ${req} | ${def} | ${sec} |`;
+                    })
+                  ].join('\n') : '| (none) |';
+
+                  outputsTable = (actionObj.outputs) ? [
+                    '| Name | Description |',
+                    '|------|-------------|',
+                    ...Object.entries(actionObj.outputs).map(([n,s])=>{
+                      const desc = ((s && s.description)||'').replace(/\|/g,'\\|');
+                      return `| ${n} | ${desc} |`;
+                    })
+                  ].join('\n') : '| (none) |';
+
+                  // Egress scan
+                  egressResult = await performEgressScan(orgName, repoName, defaultBranch);
+
+                  // SBOM
+                  console.log('[SBOM] Starting SBOM processing...');
+                  try {
+                    const sbom = await fetchRepoSbom(orgName, repoName);
+                    if (sbom) {
+                      const sbomPackages = parseSpdxPackagesFromSbom(sbom);
+                      console.log('[SBOM] Fetching repo tree for package.json presence...');
+                      const treeData = await fetchTree(orgName, repoName, defaultBranch);
+                      const sbomActionDeps = filterActionImplementationDeps(sbomPackages, actionObj, treeData.tree || []);
+                      let directNames = new Set();
+                      try {
+                        console.log('[SBOM] Fetching package.json to refine direct deps...');
+                        const pkgJson = await fetchFileContent(orgName, repoName, 'package.json');
+                        directNames = extractDirectDepsFromPackageJson(pkgJson);
+                      } catch(e){
+                        console.log(`[SBOM] Could not fetch package.json: ${e.message}`);
+                      }
+                      const typedDeps = correlateDirectVsTransitive(sbomActionDeps, directNames);
+                      sbomTable = buildSbomTable(typedDeps);
+                      console.log('[SBOM] SBOM processing completed.');
+                    } else {
+                      console.log('[SBOM] No SBOM available from Dependency Graph API.');
+                    }
+                  } catch(e) {
+                    console.log(`[SBOM] Unexpected error during SBOM processing: ${e.message}`);
+                    sbomTable = '| (none) | | | |';
+                  }
+
+                  const forceLabel = issueLabels.some(lbl => (lbl||'').toLowerCase()==='force');
+                  core.setOutput('forced', forceLabel);
+
+                  if(!forceLabel && marketplace.verified){
+                    errors.push(`Action '${orgName}/${repoName}' is verified; prefer upstream usage '${orgName}/${repoName}@version'.`);
+                  } else if(forceLabel && marketplace.verified){
+                    notices.push('Force label present; overriding verified marketplace policy.');
+                  }
+
+                  const generatedAtISO = new Date().toISOString();
+                  const actionMdContent = buildActionMarkdown({
+                    actionName, org:orgName, repo:repoName, mirrorOrg:owner, mirrorName:mirrorRepoName,
+                    licenseName: repoData.license ? repoData.license.name : '',
+                    defaultBranch, marketplaceUrl, marketplaceListed:marketplace.listed,
+                    marketplaceVerified: marketplace.verified, ownerType:tType, ownerVerified,
+                    primaryLanguage: repoData.language, topics: repoData.topics,
+                    stars: repoData.stargazers_count, forks: repoData.forks_count,
+                    openIssues: repoData.open_issues_count, watchers: repoData.watchers_count,
+                    actionFileName, distReferenced,
+                    inputsTable, outputsTable,
+                    egressSummary: egressResult,
+                    sbomTable,
+                    justification, visibility, forceLabel, generatedAtISO
+                  });
+
+                  const correlation = {
+                    timestamp:new Date().toISOString(),
+                    github_repository:safeEnv('GITHUB_REPOSITORY'),
+                    github_workflow:safeEnv('GITHUB_WORKFLOW'),
+                    github_job:safeEnv('GITHUB_JOB'),
+                    github_run_id:safeEnv('GITHUB_RUN_ID'),
+                    github_run_attempt:safeEnv('GITHUB_RUN_ATTEMPT'),
+                    github_actor:safeEnv('GITHUB_ACTOR'),
+                    github_ref:safeEnv('GITHUB_REF'),
+                    github_sha:safeEnv('GITHUB_SHA'),
+                    mirrored_action_org:orgName,
+                    mirrored_action_repo:repoName,
+                    mirrored_action_name:actionName,
+                    mirrored_action_mirror_name:mirrorRepoName,
+                    planned_dynamic_phase:'pending',
+                    correlation_version:'1.0.0'
+                  };
+
+                  const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+                  const correlationJsonPath = path.join(workspace,'runtime-correlation.json');
+                  fs.writeFileSync(correlationJsonPath, JSON.stringify(correlation,null,2),'utf-8');
+                  core.setOutput('runtime-correlation-json', correlationJsonPath);
+
+                  const postMirrorPlanContent = buildPostMirrorPlanMarkdown(
+                    correlation, actionName, orgName, repoName, mirrorRepoName
+                  );
+
+                  const actionMdPath = path.join(workspace,'action.md');
+                  const postMirrorPlanPath = path.join(workspace,'action-post-mirror-plan.md');
+                  const egressJsonPath = path.join(workspace,'egress-findings.json');
+
+                  fs.writeFileSync(actionMdPath, actionMdContent,'utf-8');
+                  fs.writeFileSync(postMirrorPlanPath, postMirrorPlanContent,'utf-8');
+                  fs.writeFileSync(egressJsonPath, JSON.stringify(egressResult,null,2),'utf-8');
+
+                  core.setOutput('action-md-path', actionMdPath);
+                  core.setOutput('action-post-mirror-plan-path', postMirrorPlanPath);
+                  core.setOutput('egress-findings-json', egressJsonPath);
+
+                  try {
+                    core.summary
+                      .addHeading('Action Mirror Evaluation')
+                      .addRaw(actionMdContent)
+                      .addHeading('Post-Mirror Dynamic Egress Plan')
+                      .addRaw(postMirrorPlanContent)
+                      .write();
+                    console.log('[Summary] Step summary written.');
+                  } catch(e){ console.log(`GITHUB_STEP_SUMMARY write failed: ${e.message}`); }
+
+                  const commentBody = `# 🛂 Action Evaluation\n\n${actionMdContent}\n\n---\n# 🧧 Post-Mirror Dynamic Egress Plan\n\n${postMirrorPlanContent}`;
+                  console.log('[Comment] Body length:', commentBody.length);
+
+                  // do NOT write the validation again in the user's ISSUE...
+                  if (process.env.CURRENT_OPERATION === "validate") {
+                    try {
+                      await github.rest.issues.createComment({
+                        owner: context.repo.owner,
+                        repo: context.repo.repo,
+                        issue_number: issueObj.number || context.issue.number,
+                        body: commentBody
+                      });
+                      console.log('[Comment] Issue comment posted successfully.');
+
+                    } catch(e) { 
+                      console.log(`Issue comment failed: ${e.message}`); 
+                    }
+                  }
+
+                } catch(innerErr){
+                  errors.push(`Action metadata retrieval failed: ${innerErr.message}`);
+                }
+              } catch(outerErr){
+                errors.push(`Owner/entity retrieval failed: ${outerErr.message}`);
+              }
+            }
+
+            // Base outputs
+            core.setOutput('repository-access', access);
+            core.setOutput('repository-description', `Mirror from ${repoUrl}`);
+            core.setOutput('repository-justification', justification);
+            core.setOutput('repository-name', mirrorRepoName || '');
+            core.setOutput('repository-owner', owner);
+            core.setOutput('repository-visibility', visibility);
+            core.setOutput('repository-init', false);
+            core.setOutput('repository-url', repoUrl);
+
+            core.setOutput('errors', errors);
+            core.setOutput('notices', notices);
+            if (errors.length > 0) {
+              throw new Error("Errors occurred while validating: ${JSON.stringify(errors)}")
+            }
+          }
+
+          await main();
+
+    - name: Handle verify issue form results success
+      if: ${{ success() }}
+      uses: actions/github-script@v6
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const noticesRaw = '${{ steps.action-metadata.outputs.notices }}';
+          let notices=[];
+          try { notices = JSON.parse(noticesRaw); } catch {}
+          if(Array.isArray(notices) && notices.length){
+            const list = notices.map((n,i)=>`${i+1}. ${n}`).join("\n");
+            const repoType = "${{ inputs.mirror-repo }}" === "true" ? "Mirror" : "Regular";
+            const body = `
+            # ⚠️ Validation notice
+            @${context.actor} There are notices for this onboarding.
+
+            * Repo: ${{ steps.action-metadata.outputs.repository-owner }}/${{ steps.action-metadata.outputs.repository-name }}
+            ${list}
+
+            * Label '⚠️ Validation notice' added for visibility.
+            `;
+            github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+          }
+
+    - name: Handle verify issue form results failure
+      if: ${{ failure() }}
+      uses: actions/github-script@v6
+      env:
+        ERRORS: ${{ steps.action-metadata.outputs.errors }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          let errors=[];
+          try { errors = JSON.parse(process.env.ERRORS || '[]'); } catch {}
+          const list = errors.map((e,i)=>`${i+1}. ${e}`).join("\n");
+          const repoType = "${{ inputs.mirror-repo }}" === "true" ? "Mirror" : "Regular";
+          const body = `
+          # ❌ Validation failed
+          @${context.actor} Issues were found.
+
+          * Repo: ${{ steps.action-metadata.outputs.repository-owner }}/${{ steps.action-metadata.outputs.repository-name }}
+          ${list}
+
+          * Label '❌ Validation failed' added.
+          `;
+          github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+
+    - name: Add failure label to the Issue
+      if: ${{ failure() }}
+      uses: octokit/request-action@v2.x
+      env:
+        GITHUB_TOKEN: ${{ steps.authenticate.outputs.token }}
+      with:
+        route: POST /repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels
+        labels: '["❌ Validation failed"]'
+
+    - name: Confirm issue form validity
+      if: ${{ inputs.team-mention == 'true' }}
+      uses: actions/github-script@v6
+      env:
+        LGTM_TEAM: ${{ inputs.team-assign }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const body = `
+          # ✅ Validation passed
+          @${context.actor} Everything looks good! Request an \`@vionix lgtm\` from @${context.repo.owner}/${process.env.LGTM_TEAM}.
+          `;
+          github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+
+    - name: Add valid repo label to the Issue
+      if: ${{ inputs.team-mention == 'true' }}
+      continue-on-error: true
+      uses: octokit/request-action@v2.x
+      env:
+        GITHUB_TOKEN: ${{ steps.authenticate.outputs.token }}
+      with:
+        route: POST /repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels
+        labels: '["✅ Valid Repo"]'

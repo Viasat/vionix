@@ -14,7 +14,7 @@ on:
   # https://github.com/orgs/community/discussions/25595#discussioncomment-3248417
   workflow_call:
     inputs:
-    
+
       docker-compose-context:
         description: "The location where the docker compose is available"
         required: false
@@ -32,7 +32,7 @@ on:
         required: true
         type: string
 
-      vionix-devsecops-dind-runner-label:
+      github-action-runner:
         description: "Docker-in-docker (dind) runner to use base label"
         required: false
         type: string
@@ -80,7 +80,7 @@ on:
 jobs:
   code:
     name: 🔧 code
-    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+    runs-on: ${{ inputs.github-action-runner }}
 
     # Maybe to get twistlock action to run we need permission to read
     # https://github.com/actions/checkout/issues/254#issuecomment-1166945991
@@ -110,14 +110,9 @@ jobs:
 
     steps:
       - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 0
-
-      - name: Dump GitHub context
-        env:
-          GITHUB_CONTEXT: ${{ toJSON(github) }}
-        run: echo context='$GITHUB_CONTEXT'
 
       - name: Dump GitHub Env
         run: env
@@ -237,14 +232,64 @@ jobs:
           echo "githubRepoPaths=$GITHUB_REPOSITORY_PATHS" >> $GITHUB_OUTPUT
           echo "dockerImageArtifactoryUrl=$ARTIFACTORY_URL" >> $GITHUB_OUTPUT
 
-  check-build:
-    name: 🛡️ check-build
+  pull:
+    name: 🐳 pull
     needs: [code]
-    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+    runs-on: ${{ inputs.github-action-runner }}
 
     # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
     # Only run the builds when building either DEV or STG
     if: ${{ github.ref_type == 'branch' }}
+
+    strategy:
+      # requirement potential onboardings with failures should not break others
+      # https://docs.github.com/en/actions/using-jobs/using-a-matrix-for-your-jobs#handling-failures
+      fail-fast: false
+
+    steps:
+      - name: Annotate Job with current information
+        run: |
+          echo "# 🐳 pull Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "# :page_with_curl: Using Metadata " >> $GITHUB_STEP_SUMMARY
+          echo "* Registry: ${{ needs.code.outputs.defaultDockerRegistry }}" >> $GITHUB_STEP_SUMMARY
+          echo "* Image: ${{ needs.code.outputs.defaultDockerImageRepo }}" >> $GITHUB_STEP_SUMMARY
+          echo "* Tag: ${{ needs.code.outputs.defaultDockerImageBranchShaTag }}" >> $GITHUB_STEP_SUMMARY
+
+      # https://github.com/marcellodesales/cloner/packages?package_type=Docker
+      - name: Login to Artifactory Docker Registry
+        uses: Viasat/docker-login-action@v3.3.0
+        with:
+          registry: ${{ needs.code.outputs.defaultDockerRegistry }}
+          username: ${{ secrets.ARTIFACTORY_SVC_USER }}
+          password: ${{ secrets.ARTIFACTORY_SVC_PASS }}
+
+      - name: Wait for built docker image ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
+        run: |
+          IMAGE=${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
+          attempt=0
+          total=$(( ${{ inputs.vionix-devsecops-prisma-wait-for-build }} / 10 ))
+          while ! docker pull $IMAGE; do
+            if [ $attempt -gt 0 ]; then
+              echo "Image not found, retrying in 10 seconds after $attempt/${total} attempts..."
+            fi
+            attempt=$((attempt+1))
+            if [ $attempt -eq ${total} ]; then
+              echo "Error: Image not found after ${total} seconds, exiting..." >> $GITHUB_STEP_SUMMARY
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "Success: Image loaded after ${total} seconds..." >> $GITHUB_STEP_SUMMARY
+
+  prisma:
+    name: 🏳️‍🌈⃤   prisma
+    needs: [code, pull]
+    runs-on: ${{ inputs.github-action-runner }}
+
+    # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
+    # Only run the builds when building either DEV or STG
+    if: ${{ github.ref_type == 'branch' && inputs.vionix-devsecops-prisma-project != '' }}
 
     permissions:
       pull-requests: write # <--- allows to update PRs
@@ -263,68 +308,36 @@ jobs:
       # requirement potential onboardings with failures should not break others
       # https://docs.github.com/en/actions/using-jobs/using-a-matrix-for-your-jobs#handling-failures
       fail-fast: false
-      matrix:
-        scanner: [prisma-cloud, syft]
 
     steps:
-
-      - name: Set env vars for the scans
-        run: |
-          echo "DEFAULT_DOCKER_IMAGE_REPO=${{needs.code.outputs.defaultDockerImageRepo}}" >> $GITHUB_ENV
-          echo "DEFAULT_DOCKER_REGISTRY=${{needs.code.outputs.defaultDockerRegistry}}" >> $GITHUB_ENV
-          echo "ORIGINAL_DOCKER_IMAGE_TAG=${{needs.code.outputs.originalDockerImageTag}}" >> $GITHUB_ENV
-
-          env
-
       - name: Annotate Job with current information
-        if: ${{ matrix.scanner == 'prisma-cloud' }}
         run: |
-          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-          echo "# 🛡️ check-build Summary" >> $GITHUB_STEP_SUMMARY
+          echo "# 🏳️‍🌈⃤   prisma Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-          echo "# :page_with_curl: Using Metadata " >> $GITHUB_STEP_SUMMARY
+          echo "* prisma-cloud-url: https://${{ inputs.vionix-devsecops-prisma-domain }}" >> $GITHUB_STEP_SUMMARY
+          echo "* prisma-cloud-project: ${{ inputs.vionix-devsecops-prisma-project }}" >> $GITHUB_STEP_SUMMARY
+          echo "* prisma-cloud-username: ${{secrets.SECENG_DEVSECOPS_CLIENT_PRISMA_USERNAME}}" >> $GITHUB_STEP_SUMMARY
+          echo "* prisma-cloud-password: ${{secrets.SECENG_DEVSECOPS_CLIENT_PRISMA_PASSWORD}}" >> $GITHUB_STEP_SUMMARY
+          echo "* prisma-cloud-job-name: ${{ github.repository }}" >> $GITHUB_STEP_SUMMARY
+          echo "* prisma-cloud-job-url: ${{ needs.code.outputs.githubActionJobUrl }}" >> $GITHUB_STEP_SUMMARY
+          echo "* docker-image-tag-to-scan: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}" >> $GITHUB_STEP_SUMMARY
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v2.2.0
+        uses: Viasat/docker-login-action@v3.3.0
         with:
-          registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
+          registry: ${{ needs.code.outputs.defaultDockerRegistry }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
           password: ${{ secrets.ARTIFACTORY_SVC_PASS }}
 
-      - name: Wait for built docker image ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
-        run: |
-          IMAGE=${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
-          attempt=0
-          total=$(( ${{ inputs.vionix-devsecops-prisma-wait-for-build }} / 10 ))
-          while ! docker pull $IMAGE; do
-            if [ $attempt -gt 0 ]; then
-              echo "Image not found, retrying in 10 seconds after $attempt/${total} attempts..."
-            fi
-            attempt=$((attempt+1))
-            if [ $attempt -eq ${total} ]; then
-              echo "Image not found after ${total} seconds, exiting..."
-              exit 1
-            fi
-            sleep 10
-          done
+      - name: Pull docker image ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
+        run: docker pull ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
 
-      - name: Annotate Job with current information with SBOM
-        if: ${{ matrix.scanner == 'syft' }}
-        uses: Viasat/vionix/actions/docker/sbom-reporter@main
-        id: docker-sbom-report
-        with:
-          git-revision: ${{ needs.code.outputs.gitShortSha }}
-          docker-image-repo-tag: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
-          add-comment-to-current-pr: true
- 
       # Run the Twistlock action https://<git-host>/<your-org>/prisma-cloud-action
       - name: Scan Docker Image with Prisma twistcli
-        uses: <your-org>/twistcli-action@v1.0.0-RC2
+        uses: <your-org>/twistcli-action@main
         # To be referring to for results https://docs.github.com/en/actions/creating-actions/creating-a-docker-container-action#example-using-a-public-action
         id: prisma_cloud_scan
-        if: ${{ inputs.vionix-devsecops-prisma-project != '' && matrix.scanner == 'prisma-cloud' }}
         continue-on-error: true
         with:
           prisma-cloud-url: https://${{ inputs.vionix-devsecops-prisma-domain }}
@@ -333,12 +346,11 @@ jobs:
           prisma-cloud-username: ${{secrets.SECENG_DEVSECOPS_CLIENT_PRISMA_USERNAME}}
           prisma-cloud-password: ${{secrets.SECENG_DEVSECOPS_CLIENT_PRISMA_PASSWORD}}
           prisma-cloud-job-name: ${{ github.repository }}
-          prisma-cloud-job-url: ${{needs.code.outputs.githubActionJobUrl }}
+          prisma-cloud-job-url: ${{ needs.code.outputs.githubActionJobUrl }}
           docker-image-tag-to-scan: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
 
       # https://stackoverflow.com/questions/59175332/using-output-from-a-previous-job-in-a-new-one-in-a-github-action/61236803#61236803
       - name: Set outputs for Scan results
-        if: ${{ inputs.vionix-devsecops-prisma-project != '' && matrix.scanner == 'prisma-cloud' }}
         id: scan-results-collection
         run: |
           echo 'scan-outputs=${{ toJSON(steps.prisma_cloud_scan.outputs) }}'
@@ -359,12 +371,10 @@ jobs:
           echo "scanErrorStatusCode=${{ steps.prisma_cloud_scan.outputs.scan-error-status-code }}" >> $GITHUB_OUTPUT
 
       - name: Scan result outputs
-        if: ${{ inputs.vionix-devsecops-prisma-project != '' && matrix.scanner == 'prisma-cloud' }}
         run: |
           echo 'scan-outputs=${{ toJSON(steps.scan-results-collection.outputs) }}'
 
       - name: Annotate workflow Summary with current information
-        if: ${{ inputs.vionix-devsecops-prisma-project != '' && matrix.scanner == 'prisma-cloud' }}
         uses: Viasat/vionix/actions/docker/prisma-cloud-scan-reporter@main
         id: prisma-cloud-scan-report
         with:
@@ -377,4 +387,53 @@ jobs:
           prisma-cloud-scan-results-url: ${{ steps.prisma_cloud_scan.outputs.scan-results-url }}
           prisma-cloud-scan-exit-status-code: ${{ steps.prisma_cloud_scan.outputs.scan-error-status-code }}
           prisma-cloud-scan-errors: ${{ steps.prisma_cloud_scan.outputs.scan-error-message }}
- 
+
+      - name: Fail if errors
+        if: steps.prisma_cloud_scan.outputs.scan-error-message != ''
+        run: |
+          echo "::error title=${{ inputs.prisma-cloud-scan-exit-status-code }} Error while Scanning with Prisma Cloud::${{ inputs.prisma-cloud-scan-errors }}"
+          echo "::error title=Please contact @scan-tools in #help-vionix slack channel"
+          exit 1
+
+  sbom:
+    name: 🛡️ sbom
+    needs: [code, pull]
+    runs-on: ${{ inputs.github-action-runner }}
+
+    # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
+    # Only run the builds when building either DEV or STG
+    if: ${{ github.ref_type == 'branch' }}
+
+    permissions:
+      pull-requests: write # <--- allows to update PRs
+
+    strategy:
+      # requirement potential onboardings with failures should not break others
+      # https://docs.github.com/en/actions/using-jobs/using-a-matrix-for-your-jobs#handling-failures
+      fail-fast: false
+
+    steps:
+      - name: Annotate Job with current information
+        run: |
+          echo "# 🛡️ sbom Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "* docker-image-repo-tag: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}" >> $GITHUB_STEP_SUMMARY
+          echo "* add-comment-to-current-pr: true" >> $GITHUB_STEP_SUMMARY
+
+      - name: Login to Artifactory Docker Registry
+        uses: Viasat/docker-login-action@v3.3.0
+        with:
+          registry: ${{ needs.code.outputs.defaultDockerRegistry }}
+          username: ${{ secrets.ARTIFACTORY_SVC_USER }}
+          password: ${{ secrets.ARTIFACTORY_SVC_PASS }}
+
+      - name: Pull docker image ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
+        run: docker pull ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
+
+      - name: Annotate Job with current information with SBOM
+        uses: Viasat/vionix/actions/docker/sbom-reporter@main
+        id: docker-sbom-report
+        with:
+          git-revision: ${{ needs.code.outputs.gitShortSha }}
+          docker-image-repo-tag: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
+          add-comment-to-current-pr: true

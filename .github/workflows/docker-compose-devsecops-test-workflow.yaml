@@ -15,8 +15,7 @@ on:
   workflow_call:
 
     inputs:
-
-      vionix-devsecops-dind-runner-label:
+      github-actions-runner:
         description: "Docker-in-docker (dind) runner to use base label"
         required: false
         type: string
@@ -80,6 +79,11 @@ on:
         required: false
         type: string
         default: test-coverage.xml
+      
+      docker-compose-native-report-file:
+        description: "The native report file, usually used by Sonarqube or display."
+        required: false
+        type: string
 
       test-coverage-thresholds:
         description: "Thresholds percentages of the 'FAIL PASS' levels for the code coverage."
@@ -105,9 +109,9 @@ on:
         type: string
         default: >
           -Dsonar.python.coverage.reportPaths=build/reports/pytest/${{ inputs.docker-compose-test-report-coverage-file }}
-          -Dsonar.tests=${{ inputs.test-dir }}
-          -Dsonar.sources=${{ inputs.sources-dir }}
-          -Dsonar.verbose=${{ inputs.verbosity }} # TODO: Ask customers to specify those
+          -Dsonar.tests=tests/dir
+          -Dsonar.sources=src/dir
+          -Dsonar.verbose=DEBUG
           -Dsonar.scm.provider=git
           -Dsonar.python.version=3.11
           -Dsonar.projectBaseDir=/github/workspace
@@ -115,10 +119,21 @@ on:
           -Dsonar.projectKey=KEY_RETRIEVED_FROM_THE_UI
 
       github-problem-matcher-name:
-        description: "The name of the problem matcher from the DevSecOps Platform to use"
+        description: "The name of the problem matcher from the DevSecOps Platform to use at the root dir problem-matchers"
         required: false
         type: string
-        default: flake8
+      
+      github-problem-matchers-ref:
+        description: "The branch, from this repo, to load the problem matchers from. The dir is problem-matchers"
+        required: false
+        type: string
+        default: main # the main branch of this repo
+
+      collapse-pr-comments:
+        description: "Whether to collapse any comments left in PRs"
+        required: false
+        type: boolean
+        default: true
 
     # We need to declare the intent of secrets. The pipelines reusing this must declare them!
     # https://github.com/orgs/community/discussions/26749#discussioncomment-3253230
@@ -155,7 +170,7 @@ on:
 jobs:
   code:
     name: 🔧 code
-    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+    runs-on: ${{ inputs.github-actions-runner }}
 
     # Maybe to get twistlock action to run we need permission to read
     # https://github.com/actions/checkout/issues/254#issuecomment-1166945991
@@ -185,20 +200,9 @@ jobs:
       - name: Provided input to the app
         run: |
           echo "Inputs=${{ toJSON(inputs) }}"
-      - name: Annotate Job with current information
-        run: |
-          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-          echo "# 🔧 code Job Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-      - name: Annotate Job with current information
-        run: |
-          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-          echo "## :recycle: Needs refactoring" >> $GITHUB_STEP_SUMMARY
-          echo "* Installed latest git to self-hosted to be able to see the .git metadata dir " >> $GITHUB_STEP_SUMMARY
-          echo "  * https://github.com/actions/checkout/issues/335#issuecomment-763159788 " >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
+
       - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 0
 
@@ -249,7 +253,7 @@ jobs:
           echo "githubActionJobName=$BUILD_JOB_NAME" >> $GITHUB_OUTPUT
           echo "githubActionJobUrl=$BUILD_JOB_URL" >> $GITHUB_OUTPUT
           echo "githubActionRunId=$GITHUB_RUN_ID" >> $GITHUB_OUTPUT
-          echo "dockerContextPath=${{ inputs.docker-compose-context }}" >> $GITHUB_OUTPUT
+          echo "dockerContextPath=${{ inputs.docker-compose-test-context }}" >> $GITHUB_OUTPUT
           echo "defaultDockerImageVersion=$DEFAULT_DOCKER_IMAGE_VERSION" >> $GITHUB_OUTPUT
           echo "defaultDockerImageBranchTag=$BRANCH_TAG" >> $GITHUB_OUTPUT
           echo "defaultDockerImageBranchTagForVersion=$BRANCH_TAG_FOR_VERSION" >> $GITHUB_OUTPUT
@@ -262,29 +266,9 @@ jobs:
           echo "githubOrg=$GITHUB_REPOSITORY_OWNER" >> $GITHUB_OUTPUT
           echo "gitopsDeployVersion=$NEXT_PUBLIC_APP_VERSION" >> $GITHUB_OUTPUT
 
-      # https://docs.github.com/en/actions/learn-github-actions/contexts#example-printing-context-information-to-the-log
-      # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-      - name: Annotate Job with current information
-        run: |
-          echo "```json" >> $GITHUB_STEP_SUMMARY
-          for JSON_LINE in "${{ toJSON(steps.set_base_values.outputs) }}"; do
-            echo "${JSON_LINE}" >> $GITHUB_STEP_SUMMARY
-          done
-          echo "```" >> $GITHUB_STEP_SUMMARY
-          echo "## :page_facing_up: Metadata output" >> $GITHUB_STEP_SUMMARY
-          echo "# :building_construction: Deployment Plan" >> $GITHUB_STEP_SUMMARY
-          echo "* :octocat: Deploy repo: ${GITOPS_TARGET_REPO}" >> $GITHUB_STEP_SUMMARY
-          echo "* :herb: Deploy repo branch: ${GITOPS_TARGET_REPO_BRANCH}" >> $GITHUB_STEP_SUMMARY
-          echo "* :cloud: Provider: ${GITOPS_TARGET_PROVIDER}" >> $GITHUB_STEP_SUMMARY
-          echo "* :world_map: Region: ${GITOPS_TARGET_REGION}" >> $GITHUB_STEP_SUMMARY
-          echo "* :compass: Segment: ${GITOPS_TARGET_SEGMENT}" >> $GITHUB_STEP_SUMMARY
-          echo "* :ice_cube: Type: ${GITOPS_TARGET_TYPE}" >> $GITHUB_STEP_SUMMARY
-          echo "* :canoe: Env: ${GITOPS_TARGET_ENV}" >> $GITHUB_STEP_SUMMARY
-          echo "* :bookmark: App Version: ${NEXT_PUBLIC_APP_VERSION}" >> $GITHUB_STEP_SUMMARY
-
   lint:
     name: 🧹 lint
-    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+    runs-on: ${{ inputs.github-actions-runner }}
 
     needs: [code]
 
@@ -299,7 +283,7 @@ jobs:
     steps:
 
       - name: Checkout Current Repository
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           path: .
 
@@ -307,32 +291,36 @@ jobs:
         run: mkdir ./platform-actions
 
       - name: Checkout deploy repository for all ENVs if the workflow is defined
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           repository: Viasat/vionix
-          ref: master
+          ref: ${{ inputs.github-problem-matchers-ref }}
           path: ./platform-actions
           # https://github.com/stefanzweifel/git-auto-commit-action#push-to-protected-branches
           token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
 
         # setting up the problem matcher https://github.com/facebookresearch/fairseq2/blob/main/.github/workflows/_lint_py.yaml
       - name: Install the problem matchers for ${{ inputs.github-problem-matcher-name }}
+        if: ${{ inputs.github-problem-matcher-name != '' }}
         run: |
-          ls -laR ./platform-actions/.github
-          if [ -f ./platform-actions/.github/${{ inputs.github-problem-matcher-name }}-problem-matcher.json ]; then
-            echo "Will use the problem matcher ./platform-actions/.github/${{ inputs.github-problem-matcher-name }}-problem-matcher.json"
-            cat ./platform-actions/.github/${{ inputs.github-problem-matcher-name }}-problem-matcher.json | jq
-            echo "::add-matcher::./platform-actions/.github/${{ inputs.github-problem-matcher-name }}-problem-matcher.json"
+          echo "Currently supported problem Matchers in the DevSecOps Platform"
+          ls -laR ./platform-actions/problem-matchers
+          echo "Verifying if the provided matcher ${{ inputs.github-problem-matcher-name }} exists at ./platform-actions/problem-matchers/${MATCHER}-problem-matcher.json"
+          if [ -f ./platform-actions/problem-matchers/${{ inputs.github-problem-matcher-name }}-problem-matcher.json ]; then
+            echo "Will use the problem matcher ./platform-actions/problem-matchers/${{ inputs.github-problem-matcher-name }}-problem-matcher.json"
+            cat ./platform-actions/problem-matchers/${{ inputs.github-problem-matcher-name }}-problem-matcher.json | jq
+            echo "::add-matcher::./platform-actions/problem-matchers/${{ inputs.github-problem-matcher-name }}-problem-matcher.json"
           fi
 
-      - name: lint
+      - name: Execute the provided lint container
+        if: inputs.docker-compose-lint-file != '' && inputs.docker-compose-lint-service != ''
         id: lint
         run: |
           echo "CURRENT_DIR=${{ github.workspace }}" > .env
           cat .env
-          if [ -f ./platform-actions/.github/${{ inputs.github-problem-matcher-name }}-problem-matcher.json ]; then
-            echo "Will remove the problem matcher ./platform-actions/.github/${{ inputs.github-problem-matcher-name }}-problem-matcher.json"
-            cat ./platform-actions/.github/${{ inputs.github-problem-matcher-name }}-problem-matcher.json | jq
+          if [ -f ./platform-actions/problem-matchers/${{ inputs.github-problem-matcher-name }}-problem-matcher.json ]; then
+            echo "Will remove the problem matcher ./platform-actions/problem-matchers/${{ inputs.github-problem-matcher-name }}-problem-matcher.json"
+            cat ./platform-actions/problem-matchers/${{ inputs.github-problem-matcher-name }}-problem-matcher.json | jq
             function remove_matcher
             {
               echo "::remove-matcher owner=${{ inputs.github-problem-matcher-name }}::"
@@ -342,7 +330,7 @@ jobs:
           fi
           docker compose -f ${{ inputs.docker-compose-lint-file }} build ${{ inputs.docker-compose-lint-service }}
           docker compose -f ${{ inputs.docker-compose-lint-file }} run ${{ inputs.docker-compose-lint-service }} | tee lint-report.txt
-          TOTAL_LINT_FILES=$(cat lint-report.txt | grep total | awk '{ print $11 }' | docker run --rm -i dockerhub.docker.<artifactory-host>/imega/jq  -s 'add')
+          TOTAL_LINT_FILES=$(cat lint-report.txt | grep total | awk '{ print $11 }' | jq  -s 'add')
           echo "Total number of lint files: ${TOTAL_LINT_FILES}"
           echo "numberOfLintFiles=$TOTAL_LINT_FILES" >> $GITHUB_OUTPUT
           ls -la
@@ -350,6 +338,7 @@ jobs:
       - name: Outputs for notification
         run: |
           echo "check-outputs=${{ toJson(steps.lint.outputs) }}"
+
       - name: Annotate Job with notification status
         run: |
           # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
@@ -361,7 +350,7 @@ jobs:
   test:
     name: ✅️ test-code
     needs: [lint]
-    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+    runs-on: ${{ inputs.github-actions-runner }}
 
     if: inputs.docker-compose-test != '' && github.ref_type == 'branch'
 
@@ -380,11 +369,12 @@ jobs:
       TEST_GITHUB_APP_PRIVATE_KEY: '${{ secrets.TEST_GITHUB_APP_PRIVATE_KEY }}'
     steps:
       - name: Checkout Current Repository
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           ref: ${{ github.sha }}
 
       - name: Execute tests in container
+        id: build-execution
         run: |
           docker --version
           ls -la
@@ -396,29 +386,33 @@ jobs:
           docker compose -f ${{ inputs.docker-compose-test-file }} build ${{ inputs.docker-compose-test-service }}
           echo "Running the test image."
           docker compose -f ${{ inputs.docker-compose-test-file }} run ${{ inputs.docker-compose-test-service }}
-          ls -la
-          ls -la build
+          tree .
 
       - name: Set results to outputs
         if: ${{ always() && github.event_name == 'pull_request' }}
         id: test-values
         run: |
-          COVERED_CLASSES=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "count(//class)" ${{ inputs.docker-compose-test-report-coverage-file }})
-          COVERAGE_RATE=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//coverage/@line-rate)" ${{ inputs.docker-compose-test-report-coverage-file }})
-          # https://linuxhint.com/round-two-decimal-places-bash/
-          # COVERAGE_PERCENT=$(printf '%.2f' $((COVERAGE_RATE * 100)))%
-          echo "numberOfCoveredClasses=$COVERED_CLASSES"
-          echo "coverageRate=$COVERAGE_RATE"
-          TEST_ERRORS=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@errors)" ${{ inputs.docker-compose-test-report-file }})
-          TEST_FAILURES=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@failures)" ${{ inputs.docker-compose-test-report-file }})
-          TESTS_SKIPPED=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@skipped)" ${{ inputs.docker-compose-test-report-file }})
-          TESTS_EXECUTED=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@tests)" ${{ inputs.docker-compose-test-report-file }})
-          TESTS_TIME=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@time)" ${{ inputs.docker-compose-test-report-file }})
-          echo "numberOfTestErrors=$TEST_ERRORS" >> $GITHUB_OUTPUT
-          echo "numberOfTestFailures=$TEST_FAILURES" >> $GITHUB_OUTPUT
-          echo "numberOfTestsSkipped=$TESTS_SKIPPED" >> $GITHUB_OUTPUT
-          echo "numberOfTestsExecuted=$TESTS_EXECUTED" >> $GITHUB_OUTPUT
-          echo "testsExecutionTime=$TESTS_TIME" >> $GITHUB_OUTPUT
+          if [ -f ${{ inputs.docker-compose-test-report-coverage-file }} ]; then
+            COVERED_CLASSES=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "count(//class)" ${{ inputs.docker-compose-test-report-coverage-file }})
+            COVERAGE_RATE=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//coverage/@line-rate)" ${{ inputs.docker-compose-test-report-coverage-file }})
+            echo "numberOfCoveredClasses=$COVERED_CLASSES"
+            echo "coverageRate=$COVERAGE_RATE"
+            echo "codeCoverageFileExists=true" >> $GITHUB_OUTPUT
+          fi
+
+          if [ -f ${{ inputs.docker-compose-test-report-file }} ];  then
+            TEST_ERRORS=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@errors)" ${{ inputs.docker-compose-test-report-file }})
+            TEST_FAILURES=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@failures)" ${{ inputs.docker-compose-test-report-file }})
+            TESTS_SKIPPED=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@skipped)" ${{ inputs.docker-compose-test-report-file }})
+            TESTS_EXECUTED=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@tests)" ${{ inputs.docker-compose-test-report-file }})
+            TESTS_TIME=$(docker run -v ${{ github.workspace }}:/data dockerhub.docker.<artifactory-host>/marcellodesales/xmllint-alpine:amd64 --xpath "string(//testsuite/@time)" ${{ inputs.docker-compose-test-report-file }})
+            echo "numberOfTestErrors=$TEST_ERRORS" >> $GITHUB_OUTPUT
+            echo "numberOfTestFailures=$TEST_FAILURES" >> $GITHUB_OUTPUT
+            echo "numberOfTestsSkipped=$TESTS_SKIPPED" >> $GITHUB_OUTPUT
+            echo "numberOfTestsExecuted=$TESTS_EXECUTED" >> $GITHUB_OUTPUT
+            echo "testsExecutionTime=$TESTS_TIME" >> $GITHUB_OUTPUT
+            echo "testReportFileExists=true" >> $GITHUB_OUTPUT
+          fi
 
       - name: Outputs for notification
         if: ${{ always() && github.event_name == 'pull_request' }}
@@ -427,7 +421,7 @@ jobs:
 
       # https://github.com/marketplace/actions/code-coverage-summary
       - name: Code Coverage Summary Report
-        if: ${{ always() && github.event_name == 'pull_request' }}
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.codeCoverageFileExists == 'true' }}
         uses: Viasat/irongut-CodeCoverageSummary-action@v1.3.0
         with:
           filename: ${{ inputs.docker-compose-test-report-coverage-file }}
@@ -440,24 +434,130 @@ jobs:
           indicators: true
           output: both
 
+      - name: Format code coverage comment
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.codeCoverageFileExists == 'true' }}
+        id: format-code-coverage
+        run: |
+          echo 'coverage_comment<<EOF' >> $GITHUB_OUTPUT
+          echo '# ☂️ Code Coverage Results' >> $GITHUB_OUTPUT
+          echo '* Tests were executed, along with enabled code coverage, with the following steps' >> $GITHUB_OUTPUT
+          echo '' >> $GITHUB_OUTPUT
+          echo '```shell' >> $GITHUB_OUTPUT
+          echo '$ docker compose -f ${{ inputs.docker-compose-test-file }} build ${{ inputs.docker-compose-test-service }}' >> $GITHUB_OUTPUT
+          echo '$ docker compose -f ${{ inputs.docker-compose-test-file }} run ${{ inputs.docker-compose-test-service }}' >> $GITHUB_OUTPUT
+          echo '```' >> $GITHUB_OUTPUT
+          echo '' >> $GITHUB_OUTPUT
+
+          if [ "${{ inputs.collapse-pr-comments }}" == "true" ]; then
+            read -r badge < code-coverage-results.md
+            echo $badge >> $GITHUB_OUTPUT
+            echo '' >> $GITHUB_OUTPUT
+            echo '<details>' >> $GITHUB_OUTPUT
+            echo '  <summary>Expand for full details...</summary>' >> $GITHUB_OUTPUT
+            echo '' >> $GITHUB_OUTPUT
+            tail -n +2 code-coverage-results.md >> $GITHUB_OUTPUT
+            echo '' >> $GITHUB_OUTPUT
+            echo '</details>' >> $GITHUB_OUTPUT
+          else
+            cat code-coverage-results.md >> $GITHUB_OUTPUT
+          fi
+          echo 'EOF' >> $GITHUB_OUTPUT
+
       - name: Add Coverage PR Comment
         uses: marocchino/sticky-pull-request-comment@v2
-        if: ${{ always() && github.event_name == 'pull_request' }}
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.codeCoverageFileExists == 'true' }}
         with:
           header: code-coverage
           recreate: true
-          path: code-coverage-results.md
+          message: ${{ steps.format-code-coverage.outputs.coverage_comment }}
 
       - name: Build test summary based on the file as the header
-        if: ${{ always() && github.event_name == 'pull_request' }}
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
         uses: Viasat/test-summary-action@v2
         with:
           paths: ${{ inputs.docker-compose-test-report-file }}
           output: test-summary.md
 
-      - name: Generate test report from xml
-        if: ${{ always() && github.event_name == 'pull_request' }}
+      - name: Install python before we add in base image
+        uses: actions/setup-python@v5
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
+        with:
+          python-version: "3.12"
+
+      - name: Clean up longer tests
+        id: generate-comment
         run: |
+          JUNIT_REPORT_CONTENT=$(cat ${{ inputs.docker-compose-test-report-file }})
+          REPORT_SIZE=${#JUNIT_REPORT_CONTENT}
+          GITHUB_LIMIT=65536
+          echo "Comment size: ${REPORT_SIZE} characters ---------"
+          yq --input-format xml ${{ inputs.docker-compose-test-report-file }}
+          echo "--------------------------"
+          
+          if [ ${REPORT_SIZE} -gt ${GITHUB_LIMIT} ]; then
+            echo "Warning: Comment size ($REPORT_SIZE) exceeds GitHub limit ($GITHUB_LIMIT)"            
+            echo '
+            import argparse
+            import os
+            import xml.etree.ElementTree as ET
+            
+            # Parse command-line arguments
+            parser = argparse.ArgumentParser(description="Remove test cases without failures from XML file")
+            parser.add_argument("--input-xml-file", help="Input XML file path", required=True)
+            parser.add_argument("--output-xml-file", help="Output XML file path", required=True)
+            args = parser.parse_args()
+
+            # Constants
+            MAX_FILE_SIZE_KB = 50
+            
+            # Define a function to get file size in KB
+            def get_file_size_kb(file_path):
+                return os.path.getsize(file_path) / 1024
+
+            # Load the XML file
+            tree = ET.parse(args.input_xml_file)
+            root = tree.getroot()
+
+            file_size_kb = get_file_size_kb(args.input_xml_file)
+            print(f"Started with XML saved to {args.input_xml_file} with size {file_size_kb} KB, exceeding {MAX_FILE_SIZE_KB}KB.")
+
+            # Find and remove test cases without failures iteratively
+            number_of_removals = 0
+            for testsuit in root.findall(".//testsuite"):
+                for testcase in testsuit.findall("testcase"):
+                    failure = testcase.find("failure")
+                    if failure is None:
+                        testsuit.remove(testcase)
+                        number_of_removals = number_of_removals + 1
+            
+                        # Save XML file and check file size after each removal in the first iteration
+                        tree.write(args.output_xml_file)
+                        file_size_kb = get_file_size_kb(args.output_xml_file)
+                        if file_size_kb <= MAX_FILE_SIZE_KB:
+                            print(f"Modified XML saved to {args.output_xml_file} with size {file_size_kb} KB, which is less than or equal to {MAX_FILE_SIZE_KB}KB.")
+                            break
+            
+                if file_size_kb <= MAX_FILE_SIZE_KB:
+                    break
+
+            print(f"Finished processing XML removing {number_of_removals} testcases, saved to {args.output_xml_file} with size {file_size_kb}KB, which is less than or equal to the threashold of {MAX_FILE_SIZE_KB}KB.")
+            ' > junit-truncate-report-failures-only.py
+
+            awk '{print substr($0,3)}' junit-truncate-report-failures-only.py > junit-truncate-report-failures-only.py.u
+            mv junit-truncate-report-failures-only.py.u junit-truncate-report-failures-only.py
+            cat junit-truncate-report-failures-only.py
+
+            python junit-truncate-report-failures-only.py --input-xml-file ${{ inputs.docker-compose-test-report-file }} --output-xml-file junit-for-pr-limit.xml
+            yq --input-format xml junit-for-pr-limit.xml
+
+          else
+            echo "Comment size within limits, proceeding with submission"
+          fi
+
+      - name: Generate python code to test report from xml
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
+        run: |
+          pip install autopep8
           if [ -f "${{ inputs.docker-compose-test-report-file }}" ]; then
             echo '
             import argparse
@@ -465,7 +565,7 @@ jobs:
 
             # Parse command-line arguments
             parser = argparse.ArgumentParser()
-            parser.add_argument("file_name", help="Path to the test report file")
+            parser.add_argument("--file-name", help="Path to the test report file")
             args = parser.parse_args()
 
             # Parse the XML test report
@@ -509,125 +609,230 @@ jobs:
             # Calculate the overall pass/fail status from the test result counters
             overall_status = "PASS" if failed_tests == 0 else "FAIL"
 
-            print(f"* From: {args.file_name}")
+            print(f"\n* From: {args.file_name}\n")
+
+            # Print the summary data outside the markdown table
+            print(f"* Total tests: {passed_tests+failed_tests}")
+            print(f"* Total duration: {total_duration:.02f}s")
+            print(f"* Overall Status: {overall_status}")
+
+            print("")
+            print("---")
             print("")
 
             # Print the table as markdown
             for row in table_data:
                 print("| " + " | ".join(row) + " |")
 
-            print("")
-            # Print the summary data outside the markdown table
-            print("---")
-            print("")
-            print(f"* Total tests: {passed_tests+failed_tests}")
-            print(f"* Total duration: {total_duration:.02f}s")
-            print(f"* Overall Status: {overall_status}")
             ' > junit-test-reporter.py
+
             awk '{print substr($0,3)}' junit-test-reporter.py > junit-test-reporter.py.u
             mv junit-test-reporter.py.u junit-test-reporter.py
-
-            echo "Before, fix the formatting"
-            cat junit-test-reporter.py
-
-            pip install autopep8
-            autopep8 --in-place --aggressive --aggressive junit-test-reporter.py
-
-            echo "After, the file has been updated"
-            cat junit-test-reporter.py
-
-            echo "Generating test reports with junit-test-reporter.py"
-            python junit-test-reporter.py ${{ inputs.docker-compose-test-report-file }}
-
-            echo "Generating test reports with junit-test-reporter.py"
-            python junit-test-reporter.py ${{ inputs.docker-compose-test-report-file }} > junit-tests-summary.md
-
-            echo "Update the file test-summary.md with test results"
-            echo "" >> test-summary.md
-            cat junit-tests-summary.md >> test-summary.md
           fi
 
-      - name: Add Test summary PR Comment
+      - name: Execute python code generate the test report from xml
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
+        id: format-test-report
+        run: |
+          echo "Before, fix the formatting"
+          cat junit-test-reporter.py
+
+          autopep8 --in-place --aggressive --aggressive junit-test-reporter.py
+
+          echo "After, the file has been updated"
+          cat junit-test-reporter.py
+
+          echo "Generating test reports with junit-test-reporter.py"
+          python junit-test-reporter.py --file-name ${{ inputs.docker-compose-test-report-file }} > junit-tests-summary.md
+
+          if [ -f junit-for-pr-limit.xml ]; then
+            echo "Generating test failures report for PR with junit-test-reporter.py using junit-for-pr-limit.xml"
+            python junit-test-reporter.py --file-name junit-for-pr-limit.xml > junit-tests-summary-for-pr.md
+          fi
+
+          update_test_summary() {
+              VAR_NAME=$1
+              JUNIT_FILE=$2
+              FILE_NAME_OUTPUT=$3
+              FILE_NAME=${VAR_NAME}.md
+          
+              echo "Update the file ${FILE_NAME} with test results written to ${FILE_NAME_OUTPUT}"
+              echo "" >> ${FILE_NAME}
+              cat "${JUNIT_FILE}" >> ${FILE_NAME}
+          
+              echo '# ✅ Testing Summary' >> ${FILE_NAME_OUTPUT}
+              echo '* Tests were executed with the following steps' >> ${FILE_NAME_OUTPUT}
+              echo "" >> ${FILE_NAME_OUTPUT}
+              echo "> [!TIP]" >> ${FILE_NAME_OUTPUT}
+              echo "> * Full report at job summary at ${{ github.server_url }}/${{ github.repository }}/actions/runs/$GITHUB_RUN_ID" >> ${FILE_NAME_OUTPUT}
+
+              if [ "${VAR_NAME}" == "limited-test-summary" ]; then
+                echo "> * Some test case results were removed to fit to this comment" >> ${FILE_NAME_OUTPUT}
+              fi 
+
+              echo '' >> ${FILE_NAME_OUTPUT}
+              echo '```shell' >> ${FILE_NAME_OUTPUT}
+              echo '$ docker compose -f ${{ inputs.docker-compose-test-file }} build ${{ inputs.docker-compose-test-service }}' >> ${FILE_NAME_OUTPUT}
+              echo '$ docker compose -f ${{ inputs.docker-compose-test-file }} run ${{ inputs.docker-compose-test-service }}' >> ${FILE_NAME_OUTPUT}
+              echo '```' >> ${FILE_NAME_OUTPUT}
+              echo '' >> ${FILE_NAME_OUTPUT}
+          
+              if [ "${{ inputs.collapse-pr-comments }}" == "true" ]; then
+                  echo '<details>' >> ${FILE_NAME_OUTPUT}
+                  echo "  <summary>Expand for full details of the tests</summary>" >> ${FILE_NAME_OUTPUT}
+                  echo '' >> ${FILE_NAME_OUTPUT}
+                  cat ${FILE_NAME} >> ${FILE_NAME_OUTPUT}
+                  echo '' >> ${FILE_NAME_OUTPUT}
+                  echo '</details>' >> ${FILE_NAME_OUTPUT}
+              else
+                  cat ${FILE_NAME} >> ${FILE_NAME_OUTPUT}
+              fi
+          }
+
+          update_test_summary test-summary junit-tests-summary.md junit-tests-summary-complete.md
+          if [ -f junit-tests-summary-for-pr.md ]; then
+            echo "HAS_LIMITS=true" >> $GITHUB_ENV
+            update_test_summary limited-test-summary junit-tests-summary-for-pr.md junit-tests-summary-for-pr-complete.md
+
+          else
+            echo "HAS_LIMITS=false" >> $GITHUB_ENV
+          fi
+
+      # PR comments for failures
+      - name: Add Test summary PR Comment for failures and limits
         uses: marocchino/sticky-pull-request-comment@v2
-        if: ${{ always() && github.event_name == 'pull_request' }}
+        if: ${{ env.HAS_LIMITS == 'true' && always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
+        continue-on-error: true
         with:
           header: tests-summary
           recreate: true
-          path: test-summary.md
+          path: junit-tests-summary-for-pr-complete.md
 
-      - name: Upload coverage report file
-        uses: Viasat/actions-upload-artifact@v2
+      - name: Add Test summary PR Comment for regular output without errors nor limit
+        uses: marocchino/sticky-pull-request-comment@v2
+        if: ${{ env.HAS_LIMITS == 'false' && always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
+        continue-on-error: true
+        with:
+          header: tests-summary
+          recreate: true
+          path: junit-tests-summary-complete.md
+
+      - name: Upload coverage report file # V4.x is currently not supported (Jan 2025)
+        uses: actions/upload-artifact@v3.2.1-node20
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.codeCoverageFileExists == 'true' }}
         with:
           name: coverage-results.xml
           path: ${{ inputs.docker-compose-test-report-coverage-file }}
+      
+      - name: Upload native coverage report, if any
+        if: inputs.docker-compose-native-report-file != ''
+        uses: actions/upload-artifact@v3.2.1-node20
+        with:
+          name: native-coverage-results
+          path: ${{ inputs.docker-compose-native-report-file }}
 
-      - name: Upload tests report file
-        uses: Viasat/actions-upload-artifact@v2
+      - name: Upload tests report file # V4.x is currently not supported (Jan 2025)
+        uses: actions/upload-artifact@v3.2.1-node20
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
         with:
           name: test-results.xml
           path: ${{ inputs.docker-compose-test-report-file }}
 
-      - name: Annotate Job with notification status
-        if: ${{ always() && github.event_name == 'pull_request' }}
+      # Test summaries, no matter how long they are, works without a problem
+      - name: Annotate Job with notification status without limits
+        if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
         run: |
-          echo "# ✅️ Test Summary" >> $GITHUB_STEP_SUMMARY
-          cat test-summary.md >> $GITHUB_STEP_SUMMARY
-          cat code-coverage-results.md >> $GITHUB_STEP_SUMMARY
+          cat junit-tests-summary-complete.md >> $GITHUB_STEP_SUMMARY
+          if [ -f code-coverage-results.md ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "----" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo '# ☂️ Code Coverage Results' >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            cat code-coverage-results.md >> $GITHUB_STEP_SUMMARY
+          fi
 
   report:
     name:  📊️ report
     needs: [test]
-    runs-on: ${{ inputs.vionix-devsecops-dind-runner-label }}
+    runs-on: ${{ inputs.github-actions-runner }}
     continue-on-error: true
     strategy:
       fail-fast: false
+
+    # The default value specified from the defaults
+    if: always() && inputs.test-report-sonarqube-args != '' && contains(inputs.test-report-sonarqube-args, 'sonar.projectKey=')
+
     steps:
       - name: Annotate Job with current information
+        id: current-job-info
         run: |
           echo "SONARQUBE_PROJECT_NAME=${GITHUB_REPOSITORY}" >> $GITHUB_ENV
           echo "SONARQUBE_PROJECT_KEY=${GITHUB_REPOSITORY_OWNER}:${GITHUB_REPOSITORY#*/}" >> $GITHUB_ENV
           echo "GITHUB_HEAD_REF=${GITHUB_HEAD_REF}" >> $GITHUB_ENV
-          # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
-          echo "## :recycle: Needs refactoring" >> $GITHUB_STEP_SUMMARY
-          echo "* Installed latest git to self-hosted to be able to see the .git metadata dir " >> $GITHUB_STEP_SUMMARY
-          echo "  * https://github.com/actions/checkout/issues/335#issuecomment-763159788 " >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
+          TEST_REPORT_DIR=$(dirname ${{ inputs.docker-compose-test-report-coverage-file }})
+          echo "testDir=$TEST_REPORT_DIR" >> $GITHUB_OUTPUT
 
       # Fetch the entire history as needed for reports in scm git
       - name: Fetch all commits from the repo
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 0  # Sonarqube Shallow clones should be disabled for a better relevancy of analysis
 
       # Load the docker image built in previous job, which was uploaded to artifacts
       # https://github.com/docker/build-push-action/issues/225#issuecomment-727639184
       - name: Download report file from previous step
-        uses: Viasat/actions-download-artifact@v2
+        uses: actions/download-artifact@v3
         with:
           name: coverage-results.xml
+          path: ${{ steps.current-job-info.outputs.testDir }}
+
+      - name: Download native coverage report, if any
+        if: inputs.docker-compose-native-report-file != ''
+        uses: actions/download-artifact@v3
+        with:
+          name: native-coverage-results
           path: build/reports
 
-      - name: List all files in workspace
+      - name: List all files in workspace dir
         run: |
+          echo "Current Dir"
+          pwd
           ls -laR
 
       # The path is originally used in the docker-compose-check.yaml provided by the platform
-      - name: Normalize paths for Sonarqube - /viasat/platform/cloud -> /github/workspace
+      - name: Normalize paths for Sonarqube - /viasat/platform/cloud -> ${{ env.GITHUB_WORKSPACE }}
+        env:
+          SONAR_HOST_URL: ${{ inputs.test-report-sonarqube-host }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
+          env
           FILE_NAME=$(basename ${{ inputs.docker-compose-test-report-coverage-file }})
           echo "Normalizing the values in the file ${FILE_NAME} at ${{ inputs.docker-compose-test-report-coverage-file }}"
-          echo "Current report file"
-          cat build/reports/${FILE_NAME}
-          echo "Normalizing file /viasat/platform/cloud to /github/workspace"
-          sed -i 's+/viasat/platform/cloud+/github/workspace+g' build/reports/${FILE_NAME}
+          echo "======>>>> Original report file"
+          cat ${{ inputs.docker-compose-test-report-coverage-file }}
+          echo "Normalizing file /viasat/platform/cloud to ${GITHUB_WORKSPACE}"
+          echo "sed -i 's+/viasat/platform/cloud+${GITHUB_WORKSPACE}+g' ${{ inputs.docker-compose-test-report-coverage-file }}" > norm.sh
+          cat norm.sh
+          bash norm.sh
 
-          echo "Normalized file"
-          cat build/reports/${FILE_NAME}
+          echo "======>>>> Normalized report file"
+          cat ${{ inputs.docker-compose-test-report-coverage-file }}
+
+          if [ "${SONAR_TOKEN}" != "" ]; then
+            echo "HAS_TOKEN=true" >> $GITHUB_ENV
+          fi
+
+      - name: Install required packages for sonarqube
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        run: |
+          sudo apt-get install -y unzip
 
       # Requires the setting of the environment variables
-      # https://<git-host>/viarise/sonarqube-scan
+      # https://github.com/SonarSource/sonarqube-scan-action/releases/tag/v5.3.1
       - name: SonarQube Scan
-        uses: sonarsource/sonarqube-scan-action@v2.0.1
+        uses: SonarSource/sonarqube-scan-action@v6.0.0
+        if: ${{ env.HAS_TOKEN == 'true' && inputs.test-report-sonarqube-host != '' && inputs.test-report-sonarqube-args != '' }}
         env:
           SONAR_HOST_URL: ${{ inputs.test-report-sonarqube-host }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -637,3 +842,24 @@ jobs:
           # https://docs.sonarqube.org/latest/branches/overview/
           # https://docs.sonarsource.com/sonarqube/latest/analyzing-source-code/analysis-parameters/
           args: ${{ inputs.test-report-sonarqube-args }}
+
+      # Retrieve the URL from the results as follows
+      # 20:25:28.577 INFO  ANALYSIS SUCCESSFUL, you can find the results at: https://<sonarqube-host>/dashboard?id=vionix_vionix-demo_AZYBCqOWwRb26QyPoDUr&pullRequest=4
+      - name: Retrieve the logs from the workflow
+        id: workflow-logs
+        continue-on-error: true
+        if: ${{ env.HAS_TOKEN == 'true' && inputs.test-report-sonarqube-host != '' && inputs.test-report-sonarqube-args != '' && success() }}
+        uses: Viasat/vionix/actions/github/workflow-run-logs-grep@main
+        with:
+          github-org-repo: ${{ github.repository }}
+          github-token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+          filter-by-step-name: "SonarQube Scan"
+          token-to-find: "you can find the results at:"
+          regex-to-extract: "https://[^ ]*"
+          debug-in-summary: "false"
+
+      - name: Print results URL from the logs
+        if: ${{ env.HAS_TOKEN == 'true' && inputs.test-report-sonarqube-host != '' && inputs.test-report-sonarqube-args != '' && success() }}
+        run: |
+          echo "# 📊️ Report Submission" >> $GITHUB_STEP_SUMMARY
+          echo "* Sonarqube Results URL: ${{ steps.workflow-logs.outputs.extracted-value }}" >> $GITHUB_STEP_SUMMARY

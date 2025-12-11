@@ -1,0 +1,80 @@
+name: |
+  Regenerates the index from the current mirrors.yaml
+description: |
+  This is to manage the MIRRORS.md index file from mirrors.yaml
+inputs:
+  record-file-name:
+    description: The name of the repository of the org for mirroring
+    required: false
+    default: mirrors.yaml
+  output-dir:
+    description: "Directory where generated Markdown files will be written"
+    required: false
+    default: "mirrors/github.com"
+runs:
+  using: composite
+  steps:
+    - name: Check whether the record file exists at ${{ inputs.record-file-name }}
+      shell: bash
+      working-directory: ${{ github.sha }}
+      run: |
+        if [ ! -f ${{ inputs.record-file-name }} ];  then
+          echo "ERROR: Records file ${{ inputs.record-file-name }} does NOT exist! Create before refreshing"
+          exit 1
+        fi
+
+    - name: Generate the index MIRROR.md with all entries
+      shell: bash
+      env: 
+        # The clone is with the current SHA
+        RECORDS_FILE: ${{ github.sha }}/${{ inputs.record-file-name }}
+        INDEX_MD: ${{ github.sha }}/MIRRORS.md
+      run: |
+        if [ ! -f ${RECORDS_FILE} ]; then
+          echo "ERROR: The records file at ${RECORDS_FILE} does not exist!"
+          exit 1
+        fi
+        if [ ! -f ${INDEX_MD} ]; then
+          touch ${INDEX_MD}
+        fi
+        echo "Regenerating index at ${INDEX_MD} from the records at ${RECORDS_FILE}"
+
+        cat <<EOF > $INDEX_MD
+        # Mirrored GitHub Actions
+        
+        This index lists all mirrored GitHub Actions and links to their detailed records.
+        
+        | Name | Upstream | Is verified? | Requester |
+        |------|----------|--------------|-----------|
+        EOF
+
+        while IFS= read -r RECORD_JSON; do
+          echo "Processing the record..."
+          echo ${RECORD_JSON} | jq
+
+          # Extract fields using yq
+          name=$(echo ${RECORD_JSON} | jq -r '.name')
+          upstream=$(echo ${RECORD_JSON} | jq -r '.upstream')
+          requester=$(echo ${RECORD_JSON} | jq -r '.requester')
+          marketplace=$(echo ${RECORD_JSON} | jq -r '.marketplace')
+
+          ticket=$(echo ${RECORD_JSON} | jq -r '.ticket')
+          verified=$(echo ${RECORD_JSON} | jq -r '.verified')
+
+          ORG=$(echo "${upstream}" | awk -F'/' '{print $4}')
+          REPO=$(echo "${upstream}" | awk -F'/' '{print $5}' | sed 's/\.git$//')
+
+          # The ${{ github.sha }} is the working directory where the full code is written to
+          RECORD_MD="${{ inputs.output-dir }}/${ORG}/${REPO}"
+
+          if [ "${verified}" == "null" ]; then
+            verified="N/A"
+          fi
+
+          # Each row: name (link to MD), verified, update (when), branches, tags
+          echo "| :octocat: [${name}](./${RECORD_MD}) | ${upstream} | [${verified}](${marketplace}) | @${requester} |" >> ${INDEX_MD}
+        done < <(yq -o=json '.mirrors[]' ${RECORDS_FILE} | jq -c '.')
+
+        echo "Finished processing ${INDEX_MD}"
+        #echo "# Index updated at MIRRORS.md" >> $GITHUB_STEP_SUMMARY
+        #cat ${INDEX_MD} >> $GITHUB_STEP_SUMMARY

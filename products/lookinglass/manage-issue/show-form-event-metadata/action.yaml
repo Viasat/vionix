@@ -1,0 +1,32 @@
+name: |
+  show-metadata
+description: |
+  Shows the metadata info for the execution
+runs:
+  using: composite
+  steps:
+    - name: Parse issue form
+      id: issue-form
+      uses: zentered/issue-forms-body-parser-action@v1.4.5
+
+    - name: Dum current form for review
+      shell: bash
+      run: |
+        echo "# 📋 Current Form" >> $GITHUB_STEP_SUMMARY 
+        echo '```json' >> $GITHUB_STEP_SUMMARY
+        echo '${{ steps.issue-form.outputs.data }}' | jq >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+
+    - name: Dump current event for review
+      shell: bash
+      run: |
+        echo "# 📜 Current Issue #${{ github.event.issue.number }}" >> $GITHUB_STEP_SUMMARY 
+        echo "<details><summary>Details about github.event.issue</summary>" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "* Current instance of the issue" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo '```json' >> $GITHUB_STEP_SUMMARY
+        echo '${{ toJSON(github.event.issue) }}' | jq >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "</details>" >> $GITHUB_STEP_SUMMARY

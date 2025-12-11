@@ -1,0 +1,287 @@
+name: refresh-history
+description: Refreshes the history of a particular mirror
+outputs:
+  has-changes:
+    description: 'if there are changes to be committed'
+    value: ${{ steps.update-history.outputs.has-changes }}
+  synced-mirrors-json:
+    description: 'The list of metadata about all the changes performed'
+    value: ${{ steps.update-history.outputs.synced-mirrors-json }}
+runs:
+  using: composite
+  steps:
+    - name: Verify if yq exists in the runner
+      shell: bash
+      run: |
+        which yq || (echo "ERROR: Can't find yq in the runner's environment!" && exit 1)
+  
+    - name: Download native coverage report, if any
+      uses: actions/download-artifact@v3
+      with:
+        # https://www.google.com/search?q=githbu+actions+example+matrix+store+generated+data%2C+collector+workflow+uses+download&rlz=1C5GCCM_en&oq=githbu+actions+example+matrix+store+generated+data%2C+collector+workflow+uses+download+&gs_lcrp=EgZjaHJvbWUyBggAEEUYOdIBCTI1MjY1ajBqN6gCALACAA&sourceid=chrome&ie=UTF-8
+        # - name: Download all files within the job using matrix, without specifying the path, it downloads everything
+        # The name of the dir becomes all-metadata, with all the files uploaded by the matrix files
+        path: all-metadata
+
+    - name: Process all the synced files
+      id: update-history
+      uses: actions/github-script@v7
+      env: 
+        DOWNLOAD_DIR: all-metadata
+        UPDATE_DIR: ${{ github.sha }}
+      with:
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+          const { execSync } = require('child_process');
+
+          // return the actual commit SHA, whether the tag is lightweight 
+          // (type: 'commit') or annotated (type: 'tag'): js
+          // If .type is "commit": return .sha directly.
+          // If .type is "tag": call git.getTag using the tag object's SHA, and return .object.sha from tag response.
+          // If neither, throw error (shouldn't happen in normal GitHub tags).
+          async function fetchShaForTag(internalOrgRepo, tagName) {
+            const [ ownerName, repoName ] = internalOrgRepo.split("/");
+            const ref = await github.rest.git.getRef({ owner: ownerName, repo: repoName, ref: `tags/${tagName}` });
+          
+            // ref.data.object.type will be "commit" (lightweight) or "tag" (annotated)
+            const { type, sha } = ref.data.object;
+            if (type === "commit") {
+              console.log(`SHA for ${internalOrgRepo} @ tag ${tagName} (lightweight): ${sha}`);
+              return sha;
+            } else if (type === "tag") {
+              // Must dereference the tag object to get the commit SHA
+              const tagObj = await github.rest.git.getTag({
+                owner: ownerName,
+                repo: repoName,
+                tag_sha: sha
+              });
+              const commitSha = tagObj.data.object.sha;
+              console.log(`SHA for ${internalOrgRepo} @ tag ${tagName} (annotated): ${commitSha}`);
+              return commitSha;
+            } else {
+              throw new Error(`Unknown tag object type: ${type} for ${internalOrgRepo} tag ${tagName}`);
+            }
+          }
+          
+          function loadMirrorsRecordsSet() {
+            const mirrorsYamlPath = path.join(process.env.UPDATE_DIR, 'mirrors.yaml');
+            try {
+              const mirrorsJson = execSync(
+                `yq e '.mirrors' -o=json "${mirrorsYamlPath}"`,
+                { encoding: 'utf8' }
+              );
+              const mirrorsData = JSON.parse(mirrorsJson);
+              if (!Array.isArray(mirrorsData)) {
+                core.warning('No valid mirrors array found in mirrors.yaml.');
+                return [];
+              }
+              console.log(`Loaded the current mirrors to memory: ${mirrorsData.length}: ${JSON.stringify(mirrorsData)}`);
+              return mirrorsData;
+
+            } catch (e) {
+              core.error(`Failed to load mirrors.yaml using yq: ${e}`);
+              return [];
+            }
+          }
+
+          async function updateSyncDocs(changeGroup, orgRepoPath, syncFilePath, syncedRefsSet) {
+            // load the current mirror data
+            const mirrorsSet = loadMirrorsRecordsSet()
+
+            // Find the record with matching repo name
+            console.log(`Looking for '${changeGroup}' in mirror.name whose internal name is ${orgRepoPath}; Change data is at ${syncFilePath}. syncedRefsSet=${JSON.stringify(syncedRefsSet)}`);
+            const found = mirrorsSet.find(m => m.name === orgRepoPath);
+            
+            if (!found) {
+              core.warning(`No mirror record found for ${orgRepoPath}`);
+              return;
+            }
+
+            const UPDATE_DIR = process.env.UPDATE_DIR;
+            const [UPSTREAM_ORG, UPSTREAM_REPO] = found.upstream.split("https://github.com/")[1].split("/");
+            const UPSTREAM_MD_PATH = path.join(UPDATE_DIR, 'mirrors', 'github.com', UPSTREAM_ORG, UPSTREAM_REPO, 'UPSTREAM_UPDATES_NEW.md');
+
+            const TS = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+            console.log(`Writing the latest changes to the record metadata ${syncFilePath}: UPDATE_DIR=${UPDATE_DIR}, UPSTREAM_ORG=${UPSTREAM_ORG}, UPSTREAM_REPO=${UPSTREAM_REPO}, TS=${TS}, UPSTREAM_MD_PATH=${UPSTREAM_MD_PATH}`);
+
+            let md = "";
+
+            let items_md = [];
+            let BRANCHES = false, TAGS = false;
+
+            for (const syncedRef of syncedRefsSet) {
+              let OBJ_URL, OBJ_SHA_LINK, item;
+
+              if (changeGroup == "tags") {
+                syncedRef.sha = await fetchShaForTag(orgRepoPath, syncedRef.name);
+              }
+              
+              core.info(`INFO: Updated '${changeGroup}': ${syncedRef.name}[${syncedRef.sha}]`);
+              console.log(`Creating the change item for ${changeGroup}: ${syncedRef.name}[${syncedRef.sha}]`);
+
+              if (changeGroup === "branches") {
+                if (syncedRef.name != "HEAD") {
+                  // Do not show the HEAD updates, pointing on the same default branch updates
+                  continue;
+                }
+                OBJ_URL = `${{ github.server_url }}/${orgRepoPath}/tree/${syncedRef.name}`;
+                OBJ_SHA_LINK = `${{ github.server_url }}/${orgRepoPath}/commit/${syncedRef.sha}`;
+                BRANCHES = true;
+                // TODO: we must also record the previous value so the diff can be viewed correctly
+                item = `| [${syncedRef.name}](${OBJ_URL}) | ${OBJ_SHA_LINK} | [diff](${{ github.server_url }}/${orgRepoPath}/compare/${syncedRef.sha}...${syncedRef.sha}) |\n`;
+
+              } else {
+                OBJ_URL = `${{ github.server_url }}/${orgRepoPath}/releases/tag/${syncedRef.name}`;
+                OBJ_SHA_LINK = `${{ github.server_url }}/${orgRepoPath}/commit/${syncedRef.sha}`;
+                TAGS = true;
+
+                item = `### New Tag [${syncedRef.name}](${OBJ_URL}) 
+
+          > [!TIP]
+          > * Update your github actions based on \`SecEng's Secure Software Supply Chain Requirements\`: 
+          >   * Always use stable/immutable reference that is safer and avoids runtime version drifts;
+          >   * Version pinning can protect your CI/CD from being exposed to AI-written threats;
+          >   * Mar 24, 2025: [tj-actions/changed-files-actions](https://www.stepsecurity.io/blog/harden-runner-detection-tj-actions-changed-files-action-is-compromised)
+          >   * Sep 15, 2025: [shai-hulud NPM-1](https://www.stepsecurity.io/blog/ctrl-tinycolor-and-40-npm-packages-compromised)
+          >   * Nov 23, 2025: [shai-hulud NPM-2](https://www.stepsecurity.io/blog/sha1-hulud-the-second-coming-zapier-ens-domains-and-other-prominent-npm-packages-compromised)
+          > * This tag's commit: SHA is \`${syncedRef.sha}\` at ${OBJ_SHA_LINK}
+          > * Make sure to verify this version's parameters documentation!
+
+          \`\`\`yaml
+           uses: ${orgRepoPath}@${syncedRef.sha} # ${syncedRef.name}
+          \`\`\`
+          \n`;
+              }
+
+              items_md.push(item);
+              console.log(`${changeGroup} Updated ${OBJ_URL} @ ${OBJ_SHA_LINK}`);
+              core.notice(`${changeGroup} Updated ${OBJ_URL} @ ${OBJ_SHA_LINK}`);
+            }
+
+            console.log(`All items to be added to the Document items_md: ${JSON.stringify(items_md)}`);
+
+            // Compose markdown blocks
+            if (BRANCHES && items_md.length > 0) {
+              console.log(`Generating the branch docs content`);
+          md += `
+          ## 🪾 Updated Branches
+          * Updated the following ones
+          
+          | Name | SHA | Diff |
+          | ---- | --- | ---- |
+          ${items_md.join('')}
+          `;
+            }
+
+            if (TAGS && items_md.length > 0) {
+            console.log(`Generating the tags docs content`);
+            md += `
+          ## 🏷️ Updated Tags
+
+          Review the tags below from this change! 
+
+          ${items_md.join('')}
+          `;
+            }
+
+            // Add the header of the group 
+            md = `# 🔄 Latest Upstream sync at ${TS}
+          > [!NOTE]
+          > * This file is auto-generated by our sync process.
+          >   * **Ordering**: Newest syncs appear at the top.
+          >   * **Do not edit manually**: Changes may be overwritten by automation.
+            
+          <!-- sync-status:start -->
+          * **Upstream**: ${found.upstream}
+          * **Mirror**: ${{ github.server_url }}/${orgRepoPath}
+          * **Automation**: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          <!-- sync-status:end -->
+          ` + md;
+
+            // Append previous updates (if present)
+            const FINAL_MD_PATH = path.join(UPDATE_DIR, 'mirrors', 'github.com', UPSTREAM_ORG, UPSTREAM_REPO, 'UPSTREAM_UPDATES.md');
+            if (fs.existsSync(FINAL_MD_PATH)) {
+              md += fs.readFileSync(FINAL_MD_PATH, 'utf8');
+            }
+
+            console.log(`Appending the following content to ${UPSTREAM_MD_PATH}: ${md}`);
+
+            // Write new updated MD file
+            fs.writeFileSync(UPSTREAM_MD_PATH, md);
+            core.info(`Wrote updates to ${UPSTREAM_MD_PATH}`);
+
+            // Move the new file to the final location
+            fs.renameSync(UPSTREAM_MD_PATH, FINAL_MD_PATH);
+            core.info(`Moved new updates to ${FINAL_MD_PATH}`);
+
+            return { updatedMetadataFilePath: FINAL_MD_PATH, updateRecord: syncedRefsSet };
+          }
+
+          async function processSyncedMetadata(changeGroup, orgRepoPath, syncFilePath) {
+            core.info(`* Verifying if filetype '${changeGroup}' exists at ${syncFilePath}`);
+            if (!fs.existsSync(syncFilePath)) {
+              core.warning(`Verification file ${syncFilePath} does not exist!`);
+              return;
+            }
+            const syncObj = JSON.parse(fs.readFileSync(syncFilePath, 'utf8'));
+            core.info(`* Processing the ${changeGroup} object located at ${syncFilePath}: syncObj=${JSON.stringify(syncObj)}`);
+
+            const total = syncObj.total;
+            core.info(`Total number of updated ${changeGroup} in ${syncFilePath}: ${total}`);
+
+            if (total > 0) {
+              const { updatedMetadataFilePath, updateRecord } = await updateSyncDocs(changeGroup, orgRepoPath, syncFilePath, syncObj.set);
+
+              console.log(`The record ${updateRecord} was updated in the metadata docs ${updatedMetadataFilePath}`);
+              core.setOutput("has-changes", "true");
+
+              return { updatedMetadataFilePath, updateRecord };
+
+            } else {
+              return null;
+            }
+          }
+
+          // Asynchronous because we are calling the async Github API to retrieve Tag SHA
+          (async () => {
+            // The list of downloaded artifacts by actions/download-artifact stores all the current processed changes
+            const DOWNLOAD_DIR = process.env.DOWNLOAD_DIR;
+            const repos = fs.readdirSync(DOWNLOAD_DIR, { withFileTypes: true })
+              .filter(d => d.isDirectory())
+              .map(d => d.name);
+
+            let syncedReposIndex = [];
+            for (const REPO_DIR of repos) {
+              core.info(`Currently processing 'org_repo' dir '${REPO_DIR}'`);
+              const parts = REPO_DIR.split('_');
+              const ORG_NAME = parts[0] || "";
+              const REPO_NAME = parts[1] || "";
+
+              const syncFilePath_BRANCHES = path.join(DOWNLOAD_DIR, REPO_DIR, 'synced-branches.json');
+              const syncFilePath_TAGS     = path.join(DOWNLOAD_DIR, REPO_DIR, 'synced-tags.json');
+
+              // As this is coming from the dir name, we just have to normalize it removing the prefix
+              const orgRepoPath = `${ORG_NAME}/${REPO_NAME}`.replace("mirrored-refs-", "");
+
+              core.info(`Process branches of repo ${orgRepoPath} from ${syncFilePath_BRANCHES}`);
+              const branchesUpdated = await processSyncedMetadata("branches", orgRepoPath, syncFilePath_BRANCHES);
+              console.log(`Processed branches: ${branchesUpdated ? branchesUpdated : "None... all up-to-date"}`)
+
+              core.info(`Process tags of repo ${orgRepoPath} from ${syncFilePath_TAGS}`);
+              const tagsUpdated = await processSyncedMetadata("tags", orgRepoPath, syncFilePath_TAGS);
+
+              // update the index of the mirror repos
+              const syncedRepoRecord = {
+                mirror: orgRepoPath,
+                branches: branchesUpdated,
+                tags: tagsUpdated
+              };
+              syncedReposIndex.push(syncedRepoRecord);
+              console.log(`Synced specific mirror=${orgRepoPath}: ${JSON.stringify(syncedRepoRecord)})`);
+            }
+
+            console.log(`Synced all the following repos synced-mirrors=${JSON.stringify(syncedReposIndex)}`);
+            core.setOutput("synced-mirrors-json", JSON.stringify(syncedReposIndex));
+
+          })();

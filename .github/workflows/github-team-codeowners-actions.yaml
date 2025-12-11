@@ -1,0 +1,90 @@
+####
+#### Verifies codeowners 
+#### https://github.blog/security/application-security/how-to-secure-your-github-actions-workflows-with-codeql/
+####
+name: github-team-codeowners-actions
+
+on:
+  workflow_call:
+    inputs:
+      github-actions-runner:
+        description: "Docker-in-docker (dind) runner to use base label"
+        required: false
+        type: string
+        default: code-scanning
+
+      yaml-lint-dir:
+        description: "Directory to yaml-lint"
+        required: false
+        type: string
+        default: .github/workflows
+
+jobs:
+  yaml-check:
+    name: 📑 yaml-check
+    runs-on: ${{ inputs.github-actions-runner }}
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      YAML_LINT_CONFIG: |
+        description: "The configuration for yamllint"
+        required: false
+        type: string
+        default: |
+          extends: default
+          rules:
+            line-length: disable
+            document-start: disable
+            empty-lines:
+              level: warning
+            new-line-at-end-of-file:
+              level: warning
+            trailing-spaces:
+              level: warning
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set Yamllint configuration
+        run: |
+          echo "${{ env.YAML_LINT_CONFIG }}" > .yamllint
+
+      - name: YAML Lint
+        uses: Viasat/karancode-yamllint-github-action@v3.0.0
+        env:
+          GITHUB_ACCESS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          yamllint_config_filepath: .yamllint
+          yamllint_strict: false
+          yamllint_file_or_dir: ${{ inputs.yaml-lint-dir }}
+          yamllint_comment: true
+          yamllint_format: colored
+          allow_multiple_documents: true
+
+  codeowners-check:
+    name: 🔧 codeowners-check
+    runs-on: ${{ inputs.github-actions-runner }}
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: "Full check of CODEOWNERS"
+        uses: Viasat/mszostok-codeowners-validator@v0.7.4
+        with:
+          # For now, remove "files" check to allow CODEOWNERS to specify non-existent
+          # "The list of checks that will be executed. By default, all checks are executed. Possible values: files,owners,duppatterns,syntax"
+          checks: "files,duppatterns,syntax"
+          # GitHub access token is required only if the `owners` check is enabled
+          #github_access_token: ${{ env.ADMIN_TOKEN }}
+          github_base_url: ${{ github.api_url }}
+
+      - name: "Syntax check of CODEOWNERS"
+        uses: Viasat/mszostok-codeowners-validator@v0.7.4
+        with:
+          checks: "syntax,duppatterns"
+          # GitHub access token is required only if the `owners` check is enabled
+          #github_access_token: ${{ env.ADMIN_TOKEN }}

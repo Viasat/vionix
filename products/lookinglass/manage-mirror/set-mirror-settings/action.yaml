@@ -1,0 +1,64 @@
+name: |
+  Validate issue form
+description: |
+  Makes sure everything is in place
+inputs:
+  github-token:
+    description: The token to write to the repo
+    required: true
+
+  lgtm-team:
+    description: The team responsible for the mirror
+    required: true
+
+  repository-owner:
+    description: The repo owner
+    required: true
+
+  repository-name:
+    description: The repo name
+    required: true
+
+  requester-username:
+    description: The requested username
+    required: true
+        
+runs:
+  using: composite
+  steps:        
+    # NOTE: Don't enable it or else updates from the mirror operations won't work
+    - name: Disable GHAS push protection so that repos will not be blocked
+      if: startsWith(github.event.comment.body, '@vionix lgtm')
+      shell: bash
+      run: |
+        curl -X PATCH \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ inputs.repository-owner }}/${{ inputs.repository-name }} \
+          -d '{ "security_and_analysis": { "secret_scanning_push_protection": { "status": "disabled" } } }'  
+
+    # NOTE: Don't enable it or else updates from the mirror operations won't work
+    - name: Disable discussions, issues, projects ad wikis
+      if: startsWith(github.event.comment.body, '@vionix lgtm')
+      shell: bash
+      run: |
+        curl -X PATCH \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ inputs.repository-owner }}/${{ inputs.repository-name }} \
+          -d '{ "has_discussions": false, "has_issues": false, "has_projects": false, "has_wiki": false }'  
+
+    # https://docs.github.com/en/enterprise-server@3.16/rest/actions/permissions?apiVersion=2022-11-28#set-github-actions-permissions-for-a-repository
+    # https://<git-host>/Viasat/sync-mirrored-org-actions/issues/63 disables actions
+    - name: Disable Github Actions from executing
+      if: startsWith(github.event.comment.body, '@vionix lgtm')
+      shell: bash
+      run: |
+        curl -X PUT \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ inputs.repository-owner }}/${{ inputs.repository-name }}/actions/permissions \
+          -d '{ "enabled": false }'

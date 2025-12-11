@@ -1,0 +1,88 @@
+name: to-github-actions-matrix
+description: Decodes the stream to files
+
+author: vionix-platform
+
+branding:
+  icon: anchor
+  color: blue
+
+inputs:
+  record-file-name:
+    description: The name of the repository of the org for mirroring
+    required: false
+    default: mirrors.yaml
+  output-dir:
+    description: "Directory where generated Markdown files will be written"
+    required: false
+    default: "mirrors/github.com"
+
+outputs:
+  mirroredReposMatrix:
+    description: "The matrix of the output"
+    value: ${{ steps.actions-list.outputs.mirroredReposMatrix }}
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout the customer .github repo
+      uses: actions/checkout@v4.2.2
+
+    - name: Check whether the record file exists at ${{ inputs.record-file-name }}
+      shell: bash
+      run: |
+        if [ ! -f ${{ inputs.record-file-name }} ];  then
+          echo "ERROR: Records file ${{ inputs.record-file-name }} does NOT exist! Create before refreshing"
+          exit 1
+        fi
+
+    - name: Read the entries in ${{ inputs.mirrored-repos-map-file }}
+      shell: bash
+      id: actions-list
+      run: |
+        echo "# 🐙 Mirrored Repositories to sync" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "> [!NOTE]" >> $GITHUB_STEP_SUMMARY
+        echo '> * `Action` is the name of the action from the original `Upstream` repository' >> $GITHUB_STEP_SUMMARY
+        echo '> * `Mirror` is the internal repository that is maintained during this operation' >> $GITHUB_STEP_SUMMARY
+        echo '>   * `Docs` the internal docs with customer-facing instructions how to use and the information on the latest Tags and Branches synched' >> $GITHUB_STEP_SUMMARY
+        echo '>   * `Requester` is the user who requested the mirror, whose justification and action use is documented in the `Docs`' >> $GITHUB_STEP_SUMMARY  
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "| :octocat: Action | ⬆️ Upstream | 🪞 Mirror | 📚 Docs | 👤 Requester | " >> $GITHUB_STEP_SUMMARY
+        echo "| -- | -- | -- | --| -- |" >> $GITHUB_STEP_SUMMARY
+
+        ACTIONS_MATRIX=''
+        while IFS= read -r RECORD_JSON; do
+          echo "Indexing the record for matrix..."
+          echo ${RECORD_JSON} | jq
+
+          # Extract fields using yq
+          internalRepo=$(echo ${RECORD_JSON} | jq -r '.name')
+          upstream=$(echo ${RECORD_JSON} | jq -r '.upstream')
+          requester=$(echo ${RECORD_JSON} | jq -r '.requester')
+          marketplace=$(echo ${RECORD_JSON} | jq -r '.marketplace')
+
+          ticket=$(echo ${RECORD_JSON} | jq -r '.ticket')
+          verified=$(echo ${RECORD_JSON} | jq -r '.verified')
+
+          UPSTREAM_ORG=$(echo "${upstream}" | awk -F'/' '{print $4}')
+          UPSTREAM_REPO_NAME=$(echo "${upstream}" | awk -F'/' '{print $5}' | sed 's/\.git$//')
+          TICKET_NUMBER=$(echo "${ticket}" | awk -F'issues/' '{print $2}')
+
+          RECORD_MD="${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/${{ inputs.output-dir }}/${UPSTREAM_ORG}/${UPSTREAM_REPO_NAME}/README.md"
+
+          if [ "${verified}" == "null" ]; then
+            verified="N/A"
+          fi
+
+          REPO=$(echo $entry | awk -F= '{ print $1 }')
+          UPSTREAM=$(echo $entry | awk -F= '{ print $2 }')
+          REPO_NAME=$(echo $REPO | awk -F/ '{ print $2 }')
+          ACTIONS_MATRIX+='{"action": "'"${UPSTREAM_REPO_NAME}"'", "repo": "'"${internalRepo}"'", "upstream": "'"${upstream}"'", "requester": "'"${requester}"'", "marketplace": "'"${marketplace}"'",  "ticket": "'"${ticket}"'", "verified": "'"${verified}"'"},'
+
+          echo "| \`${UPSTREAM_REPO_NAME}\` | ${upstream} | ${{ github.server_url }}/${internalRepo} | [README](${RECORD_MD}) | @${requester} | " >> $GITHUB_STEP_SUMMARY
+
+        done < <(yq -o=json '.mirrors[]' ${{ inputs.record-file-name }} | jq -c '.')
+
+        echo "mirroredReposMatrix={\"include\":[$ACTIONS_MATRIX]}" >> $GITHUB_OUTPUT
+

@@ -1,0 +1,76 @@
+name: check-runs-synchronized
+description: Synchronizes on all the Pull Request checks in order to continue in a step
+
+author: vionix
+
+branding:
+  icon: anchor
+  color: blue
+
+inputs:
+  github-token:
+    description: "the token for the repo"
+    required: true
+  #  https://github.com/marketplace/actions/allcheckspassed#include-only-certain-checks
+  pr-checks-include:
+    description: "the token for the repo"
+    required: true
+    default: -1
+  # https://github.com/marketplace/actions/allcheckspassed#exclude-certain-checks-from-causing-a-failure
+  pr-checks-exclude:
+    description: "the token for the repo"
+    required: true
+    default: -1
+  # # https://github.com/marketplace/actions/allcheckspassed#fail-fast
+  pr-checks-fail-fast:
+    description: "If it's to fail as soon as a check has failed"
+    required: false
+    default: "true"
+
+outputs:
+  outcome:
+    description: "outcome of the execution"
+    value: ${{ steps.create-check-run.outputs.checkrun-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check requirements of the workflow
+      if: ${{ inputs.pr-checks-include != '' && inputs.pr-checks-exclude != '' }}
+      run: |
+        echo "::error Input error::You can only control one of ghas-dependabot-pr-checks-include or ghas-dependabot-pr-checks-exclude"
+        echo "checkrun-id=$check_run_id" >> $GITHUB_OUTPUT
+        exit 1
+      shell: bash
+
+    - name: Synchronize on all workflows in the current PR with currently defined PR checks
+      uses: wechuli/allcheckspassed@v2.1.0
+      with:
+          token: ${{ inputs.github-token }}
+          # https://github.com/marketplace/actions/allcheckspassed#fail-fast
+          # Once any of the checks fail, this step will fail as the expectation is all or nothing
+          fail_fast: ${{ inputs.pr-checks-fail-fast }}
+          # A comma-separated list of checks to include in the evaluation, by default, all checks are included. You can provide a list of map keys, with app_id and check_name, to include only checks from a specific app, or with a specific name. Supports regex
+          checks_include: ${{ inputs.pr-checks-include }}
+          # A comma-separated list of checks to exclude, if these checks fail,the action will not fail
+          checks_exclude: ${{ inputs.pr-checks-exclude }} 
+          # Add Log the checks
+          verbose: true
+          # https://github.com/marketplace/actions/allcheckspassed#job-summary
+          # Just adding the summary will provide users a way to double-check the checks
+          show_job_summary: true
+          # https://github.com/marketplace/actions/allcheckspassed#missing-checks
+          # As we require all or nothing, then this is a list to have
+          fail_on_missing_checks: true
+          # https://github.com/wechuli/allcheckspassed?tab=readme-ov-file#time
+          # https://github.com/marketplace/actions/allcheckspassed#verbose-logging
+          # Some workflows may be skipped in Dependabot PRs. For this reason, keeping this as a pass
+          treat_skipped_as_passed: true
+          # https://github.com/marketplace/actions/allcheckspassed#time
+          # How frequently should it be polling
+          poll: true
+          delay: '1'
+          retries: '10'
+          polling_interval: '1'
+          # includes support for https://docs.github.com/en/rest/commits/statuses?apiVersion=2022-11-28#about-commit-statuses
+          include_commit_statuses: true

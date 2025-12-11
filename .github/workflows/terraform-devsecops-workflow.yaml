@@ -93,7 +93,7 @@ jobs:
       # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
       # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
       - name: Checkout Current Repository
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
 
       # https://github.com/docker/build-push-action/issues/225#issuecomment-727639184
       - name: Decode the config stream
@@ -140,7 +140,7 @@ jobs:
       # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
       # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
       - name: Checkout Current Repository
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
 
       - name: Execute the security linter tfsec
         if: ${{ matrix.checkType == 'tfsec' }}
@@ -157,7 +157,7 @@ jobs:
       # Add the tfsec comments to the PR
       - name: Add tfsec comments to PR
         if: ${{ matrix.checkType == 'tfsec' }}
-        uses: aquasecurity/tfsec-pr-commenter-action@v1.2.0
+        uses: aquasecurity/tfsec-pr-commenter-action@v1.3.1
         with:
         # tfsec_args: --soft-fail
           soft_fail_commenter: true
@@ -166,7 +166,7 @@ jobs:
 
       - name: Upload SARIF file for tfsec
         if: ${{ matrix.checkType == 'tfsec' }}
-        uses: github/codeql-action/upload-sarif@v2
+        uses: github/codeql-action/upload-sarif@v3
         with:
           # Path to SARIF file relative to the root of the repository
           sarif_file: terraform-check.sarif.json
@@ -177,7 +177,7 @@ jobs:
       - name: Run Terrascan
         if: ${{ matrix.checkType == 'terrascan' }}
         id: terrascan
-        uses: Viasat/tenable-terrascan-action@v1.4.1
+        uses: Viasat/tenable-terrascan-action@v1.5.0
         # https://github.com/tenable/terrascan-action/blob/main/README.md
         with:
           iac_type: 'terraform'
@@ -198,7 +198,7 @@ jobs:
 
       - name: Upload SARIF file for terrascan
         if: ${{ matrix.checkType == 'terrascan' }}
-        uses: github/codeql-action/upload-sarif@v2
+        uses: github/codeql-action/upload-sarif@v3
         with:
           # Path to SARIF file relative to the root of the repository
           sarif_file: terrascan.sarif
@@ -214,17 +214,6 @@ jobs:
     strategy:
       fail-fast: true
 
-    # https://github.community/t/sharing-a-variable-between-jobs/16967/14
-    outputs:
-      # "set-output" in each of the steps[name].outputs is defined is where these are defined for the job
-      numberOfCoveredClasses: ${{steps.test-values.outputs.numberOfCoveredClasses}}
-      coverageRate: ${{steps.test-values.outputs.coverageRate}}
-      numberOfTestErrors: ${{steps.test-values.outputs.numberOfTestErrors}}
-      numberOfTestFailures: ${{steps.test-values.outputs.numberOfTestFailures}}
-      numberOfTestsSkipped: ${{steps.test-values.outputs.numberOfTestsSkipped}}
-      numberOfTestsExecuted: ${{steps.test-values.outputs.numberOfTestsExecuted}}
-      testsExecutionTime: ${{steps.test-values.outputs.testsExecutionTime}}
-
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TF_IN_AUTOMATION: true
@@ -234,7 +223,7 @@ jobs:
       # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
       # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
       - name: Fetch all commits from the repo
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
 
       - name: Decode the config stream
         uses: Viasat/vionix/actions/build/config-stream-decoder@main
@@ -255,9 +244,9 @@ jobs:
 
       - name: Install j2md - Plan to md
         if: always() && github.ref != 'refs/heads/main' && (steps.plan.outcome == 'success' || steps.plan.outcome == 'failure')
-        uses: Viasat/reproio-terraform-j2md-action@v0.0.7
+        uses: Viasat/reproio-terraform-j2md-action@v0.0.9
         with:
-          version: v0.0.7
+          version: v0.0.9
 
       - name: convert plan to md
         # NOTE: This is reusing the terraform binary provided by the terraform docker image of the docker-compose from the contract
@@ -290,17 +279,6 @@ jobs:
       name: ${{ inputs.terraform-environment-name }}
       url: ${{ inputs.terraform-environment-url }}
 
-    # https://github.community/t/sharing-a-variable-between-jobs/16967/14
-    outputs:
-      # "set-output" in each of the steps[name].outputs is defined is where these are defined for the job
-      numberOfCoveredClasses: ${{steps.test-values.outputs.numberOfCoveredClasses}}
-      coverageRate: ${{steps.test-values.outputs.coverageRate}}
-      numberOfTestErrors: ${{steps.test-values.outputs.numberOfTestErrors}}
-      numberOfTestFailures: ${{steps.test-values.outputs.numberOfTestFailures}}
-      numberOfTestsSkipped: ${{steps.test-values.outputs.numberOfTestsSkipped}}
-      numberOfTestsExecuted: ${{steps.test-values.outputs.numberOfTestsExecuted}}
-      testsExecutionTime: ${{steps.test-values.outputs.testsExecutionTime}}
-
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TF_IN_AUTOMATION: true
@@ -310,7 +288,7 @@ jobs:
       # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
       # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
       - name: Fetch top commit from the repo
-        uses: actions/checkout@v3.5.3
+        uses: actions/checkout@v4.2.2
 
       # https://github.com/docker/build-push-action/issues/225#issuecomment-727639184
       - name: Decode the config stream

@@ -1,0 +1,286 @@
+name: |
+  Manages the records
+description: |
+  This is to manage the repos.txt records
+inputs:
+  action:
+    description: Action required
+    required: true
+    default: upsert
+  github-token:
+    description: The token to write to the repo
+    required: true
+  repository-url:
+    description: The URL used for mirror
+    required: true
+  repository-owner:
+    description: The name of the org used for mirroring
+    required: true
+  repository-name:
+    description: The name of the repository of the org for mirroring
+    required: true
+  repository-reasons-json:
+    description: The list of known reasons to mirror the repo
+    required: true
+  repository-usecase:
+    description: The primary repository with the usecase where the mirror will be used
+    required: true
+  requester-username:
+    description: The github user who requested the mirror
+    required: true
+  requester-justification:
+    description: The github user justification for mirroring
+    required: true
+  requester-ticket:
+    description: The ticket that originated the record in this repo github issues as the url
+    required: true
+  record-file-name:
+    description: The name of the repository of the org for mirroring
+    required: false
+    default: mirrors.yaml
+  repository-owner-is-verified:
+    description: Whether or not the user or org is verified from the profile api
+    required: false
+  action-owner-verified:
+    description: Whether or not the action is verified in the marketplace
+    required: false
+    default: "false"
+  action-repo-default-branch:
+    description: The default branch, in case we want to introspect the action file
+    required: false
+    default: "main"
+  action-file-name:
+    description: The action file is usually action.yaml or action.yml in the default branch
+    required: false
+    default: ""
+  action-repo-marketplace-url:
+    description: The action URL in the marketplace
+    required: false
+    default: ""
+  automation-url:
+    description: The automation URL to record that executed the automation
+    required: false
+    default: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  slack-domain:
+    description: The slack server to send notifications to
+    default: viasat.slack.com
+    required: false
+  slack-channel:
+    description: Slack channel for communication
+    required: false
+    default: <slack-channel-id>     # <slack-channel-id> #github-actions
+  slack-token:
+    description: the token used to update a slack channel
+    required: true
+  vice-ldap-username:
+    description: "The Viasat Vice API username of ldap"
+    required: true
+  vice-ldap-password:
+    description: "The Viasat Vice API password of ldap"
+    required: true
+
+outputs:
+  record_json: 
+    description: 'The record object created in json'
+    value: ${{ steps.operation.outputs.record_json }}
+  requester-email:
+    description: The requester email to use for slack communication
+    value: ${{ steps.new-mirror-slack-thread.outputs.requester-email }}
+  slack-thread-id: 
+    description: The slack thread of the new mirror
+    value: ${{ steps.new-mirror-slack-thread.outputs.slack-thread-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4.2.2
+      with:
+        path: ${{ github.sha }}
+        token: ${{ inputs.github-token }}
+
+    - name: Has record yet?
+      shell: bash
+      run: |
+        if [ -f ${{ inputs.record-file-name }} ];  then
+          echo "HAS_RECORD=true" >> $GITHUB_ENV
+        else
+          echo "HAS_RECORD=false" >> $GITHUB_ENV
+        fi
+
+    - name: Upsert the value for the codeowners, providing ownership of the metadata dir of the mirror in the file ${{ github.sha }}/.github/CODEOWNERS
+      id: codeowners-update
+      uses: Viasat/vionix/products/lookinglass/manage-mirror/upsert-codeowners-entry@main
+      with:
+        upstream-url: ${{ inputs.repository-url }}
+        team-owner-org: ${{ inputs.repository-owner }}
+
+    - name: Initialize the records file if that does not exist
+      shell: bash
+      working-directory: ${{ github.sha }}
+      if: ${{ env.HAS_RECORD == 'false' }}
+      run: |
+        if [ ! -f ${{ inputs.record-file-name }} ];  then
+          cat > ${{ inputs.record-file-name }} <<< 'mirrors:
+          #- name: org-repo
+          #  upstream: https://github.com/org/repo
+          #  requester: ldap-username
+          #  justification: "Used to do xyz"
+          #  team: action-mirror-org-repo
+          #  since: timestamp
+          #  marketplace: action-repo-marketplace-url
+          #  verified: in-marketplace action-owner-verified
+          #  reasons: ["rate-limit", "unverified"]
+          #  usecase: primary-repository-use-url
+          #  ticket: https://server/org/repo/issue/423
+          #  automation: automation-url
+          #  notifications: slack-url
+        '
+        fi
+        echo "Current records file initialized"
+        cat ${{ inputs.record-file-name }}
+        echo "NEW_RECORD_CREATION=true" >> $GITHUB_ENV
+
+    - name: Upsert the record to ${{ inputs.record-file-name }}
+      id: operation
+      if: inputs.action == 'upsert'
+      shell: bash
+      working-directory: ${{ github.sha }}
+      env:
+        MIRROR_NAME: ${{ inputs.repository-owner }}/${{ inputs.repository-name }}
+        UPSTREAM_URL: ${{ inputs.repository-url }}
+        REQUESTER_USERNAME: ${{ inputs.requester-username }}
+        REQUESTER_JUSTIFICATION: ${{ inputs.requester-justification }}
+        REQUESTER_TICKET: ${{ inputs.requester-ticket }}
+        REPOSITORY_TEAM: ${{ github.server_url }}/orgs/${{ inputs.repository-owner }}/teams/${{ steps.codeowners-update.outputs.github-team-name }}
+        ACTION_MARKETPLACE_URL: ${{ inputs.action-repo-marketplace-url }}
+        ACTION_VERIFIED: ${{ inputs.action-owner-verified }}
+        AUTOMATION_URL: ${{ inputs.automation-url }}
+        REPO_REASONS_JSON: ${{ inputs.repository-reasons-json }}
+        PRIMARY_USECASE: ${{ inputs.repository-usecase }}
+      run: |
+        export CURRENT_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+        EXISTING_RECORD=$(yq e '.mirrors[] | select(.name == env(MIRROR_NAME))' ${{ inputs.record-file-name }})
+        if [ -n "$EXISTING_RECORD" ]; then
+          yq e 'del(.mirrors[] | select(.name == env(MIRROR_NAME)))' -i ${{ inputs.record-file-name }}
+        fi
+
+        # Insert the record
+        yq e '.mirrors += [{"name": strenv(MIRROR_NAME), "upstream": strenv(UPSTREAM_URL), "requester": strenv(REQUESTER_USERNAME), "justification": strenv(REQUESTER_JUSTIFICATION), "team": strenv(REPOSITORY_TEAM), "since": strenv(CURRENT_TIME), "marketplace": strenv(ACTION_MARKETPLACE_URL), "verified": strenv(ACTION_VERIFIED), "usecase": strenv(PRIMARY_USECASE), "reasons": env(REPO_REASONS_JSON), "ticket": strenv(REQUESTER_TICKET), "automation": strenv(AUTOMATION_URL)}]' -i ${{ inputs.record-file-name }}
+
+        # Sort the mirror records by name
+        yq e '.mirrors |= sort_by(.name)' -i ${{ inputs.record-file-name }}
+
+        RECORD=$(yq -n -oj --expression '{"name": strenv(MIRROR_NAME), "upstream": strenv(UPSTREAM_URL), "requester": strenv(REQUESTER_USERNAME), "justification": strenv(REQUESTER_JUSTIFICATION), "team": strenv(REPOSITORY_TEAM), "since": strenv(CURRENT_TIME), "marketplace": strenv(ACTION_MARKETPLACE_URL), "verified": strenv(ACTION_VERIFIED), "usecase": strenv(PRIMARY_USECASE), "reasons": env(REPO_REASONS_JSON), "ticket": strenv(REQUESTER_TICKET), "automation": strenv(AUTOMATION_URL)}' | jq -c)
+        echo ${RECORD} > rec.json
+        echo "Created Record Json: ${RECORD}"
+        echo "record_json=${RECORD}" >> $GITHUB_OUTPUT
+        echo "# 🎬 Record Created" >> $GITHUB_STEP_SUMMARY
+        echo "* Created record for ${{ inputs.repository-owner }}/${{ inputs.repository-name }}" >> $GITHUB_STEP_SUMMARY
+        echo '```yaml' >> $GITHUB_STEP_SUMMARY
+        cat rec.json | yq -P >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        rm -f rec.json
+
+    - name: Slack the channel about the new mirror
+      id: new-mirror-slack-thread
+      uses: Viasat/vionix/products/lookinglass/manage-notification/slack-new-mirror@main
+      with:
+        github-token: ${{ inputs.github-token }}
+        upstream-url: ${{ inputs.repository-url }}
+        requester-username: ${{ inputs.requester-username }}
+        slack-channel: ${{ inputs.slack-channel }}
+        slack-token: ${{ inputs.slack-token }}
+        vice-ldap-username: ${{ inputs.vice-ldap-username }}
+        vice-ldap-password: ${{ inputs.vice-ldap-password }}
+
+    - name: Upsert the record metadata for the request
+      uses: Viasat/vionix/products/lookinglass/manage-docs/upsert-metadata@main
+      id: metadata-docs
+      with:
+        action: upsert
+        name: ${{ inputs.repository-owner }}/${{ inputs.repository-name }}
+        record-file-name: ${{ inputs.record-file-name }}
+        notifications-url: https://${{ inputs.slack-domain }}/archives/${{ inputs.slack-channel }}/p${{ steps.new-mirror-slack-thread.outputs.slack-thread-id }}
+        enterprise-github-token: ${{ inputs.github-token }}
+
+    - name: Refresh the MIRRORS.md from the index file at ${{ inputs.record-file-name }}
+      uses: Viasat/vionix/products/lookinglass/manage-docs/refresh-index@main
+      with:
+        record-file-name: ${{ inputs.record-file-name }}
+
+    - name: Create commit message with details
+      id: commit-message
+      if: inputs.action == 'upsert'
+      working-directory: ${{ github.sha }}
+      shell: bash
+      run: |
+        echo ":mirror: Add mirror for ${{ inputs.repository-url }}" >> commitmessage.txt
+        echo "" >> commitmessage.txt
+        echo "* :link: mirror: ${{ github.server_url }}/${{ inputs.repository-owner }}/${{ inputs.repository-name }}" >> commitmessage.txt
+        echo "* :arrow_up: upstream: ${{ inputs.repository-url }}" >> commitmessage.txt
+
+        echo 'commit_message<<EOF' >> $GITHUB_OUTPUT
+        cat commitmessage.txt >> $GITHUB_OUTPUT
+        echo 'EOF' >> $GITHUB_OUTPUT
+
+        rm commitmessage.txt
+
+    - name: Commits the update with the commit message
+      uses: stefanzweifel/git-auto-commit-action@v5.1.0
+      id: auto-commit-action
+      with:
+        commit_user_name: svc_vionix-devsecops
+        commit_user_email: svc_vionix-devsecops@<corp-host>
+        commit_author: svc_vionix-devsecops <svc_vionix-devsecops@<corp-host>>
+        commit_message: ${{ steps.commit-message.outputs.commit_message }}
+        repository: ${{ github.sha }}
+        branch: main
+
+    - name: Show whether or not there were changes
+      shell: bash
+      run: |
+        echo "# :question: Records updated at ${{ inputs.record-file-name }}" >> $GITHUB_STEP_SUMMARY
+        echo "* records update? ${{ steps.auto-commit-action.outputs.changes_detected }}" >> $GITHUB_STEP_SUMMARY
+
+    - name: Show the commit message SHA if commit was pushed
+      if: steps.auto-commit-action.outputs.changes_detected != ''
+      shell: bash
+      run: |
+        echo "# :question: New commit: ${{ steps.auto-commit-action.outputs.commit_hash }} " >> $GITHUB_STEP_SUMMARY
+        curl -L -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments \
+          -d '{"body":"# 🎬 Record Created\n* Created a record at ${{ steps.auto-commit-action.outputs.commit_hash }}"}'
+
+    - name: Add links to the Docs and Records in the Issue as comment
+      shell: bash
+      run: |
+        curl -L -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments \
+          -d '{"body":"# 📚 Docs Created\n* Make sure to learn how to reuse this action at ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/${{ steps.metadata-docs.outputs.dir-path }}/README.md\n* The current full index of mirrored actions is at ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/MIRRORS.md"}'
+
+    - name: Add links to the Team created by the repo
+      shell: bash
+      run: |
+        curl -L -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments \
+          -d '{"body":"# 👥 Ownership Team Created\n* Maintain this subteam updated with users of this github action \n* Those users will receive slack notifications on Tag updates ${{ github.server_url }}/orgs/${{ inputs.repository-owner }}/teams/${{ steps.codeowners-update.outputs.github-team-name }}"}'
+
+    - name: Add links to the CODEOWNERS created by the repo
+      shell: bash
+      run: |
+        curl -L -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments \
+          -d '{"body":"# :octocat: CODEOWNERS updated\n* The team created has full permission to the metadata dir \n* Review the CODEOWNER ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/.github/CODEOWNERS"}'
