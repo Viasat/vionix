@@ -1,0 +1,299 @@
+# Do not specify names on workflows that are reusable
+# name: actions-pin-version-setting-lint
+
+# The workflow that implements the version pinning for github actions, implmementing the best
+# practice from github. 
+# https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions
+# Addition references from stepsecurity.
+# https://github.com/step-security/github-actions-goat/blob/main/docs/Solutions/PinGitHubActions.md
+# https://www.stepsecurity.io/blog/pinning-github-actions-for-enhanced-security-a-complete-guide#:~:text=Supply%20chain%20attacks%20commonly%20target,Vulnerable%20Workflow%20and%20Attack%20Scenario
+
+on: 
+  workflow_call:
+    inputs:
+      github-actions-runner:
+        description: "Docker-in-docker (dind) runner to use base label"
+        required: false
+        type: string
+        # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
+        default: vionix
+
+      ignore-owners:
+        description: "List of users to be ignored # Ignore specific owners like --ignore-owners=actions,github"
+        type: string
+        required: false
+        default: ""
+
+      ignore-dirs:
+        description: "List of dirs to be ignored as in --ignore-dirs=.git,node_modules,dist,out,vendor,.idea,.vscode"
+        required: false
+        type: string
+        default: ""
+
+      use-strict-pinning:
+        description: "Everything is pinned no matter what! That's the Github Actions Policy"
+        required: false
+        type: string
+        default: "false"
+
+      filter-by:
+        description: "Controls file restriction for gha-fix. any-after-ignored scans repo; only-pr-changed-files restricts to files changed in the PR."
+        required: false
+        type: string
+        default: "only-pr-changed-files"  # any-after-ignored or only-pr-changed-files
+
+      fail-on-error:
+        description: "If it's to fail or not"
+        required: false
+        type: boolean
+        default: true
+
+      gha-fix-include-timeout:
+        description: "If it's to also pin the timeout settings on github actions"
+        required: false
+        type: boolean
+        default: false
+
+      enable-timout:
+        description: "Enable timeout, disabling it while we test rate limit"
+        required: false
+        type: boolean
+        default: false      
+
+      gha-auto-commit:
+        description: "Automatically commit all the pinned findings"
+        required: false
+        type: boolean
+        default: false
+
+      sha-pinning-docker-image:
+        description: "Docker image to use for the CLI"
+        required: false
+        type: string
+        # Until https://github.com/Finatext/gha-fix/pull/20 is merged
+        default: "remote-ghcr.docker.<artifactory-host>/marcellodesales/gha-sha-pinning:v4.0.0-6033b11"
+
+jobs:
+  version-sha:
+    name: 🔢 action-version-sha
+    timeout-minutes: 10
+    runs-on: ${{ inputs.github-actions-runner }}
+    if: github.event.pull_request.draft == false
+    permissions:
+      id-token: write # Required for OIDC authentication for fetching secret from viasat Vault
+      # https://github.com/reviewdog/action-suggester?tab=readme-ov-file#required-permissions
+      contents: write # commit to the repo
+      pull-requests: write
+      checks: write
+      issues: write
+    steps:
+      - name: Get GitHub.com App Token from Viasat GIAPPS
+        id: gh-app-token
+        uses: Viasat/fetch-ghdotcom-token-action@740be4f2e1cb7a542df1c8ed4eff57d14c0dd4e1 # v1.0.0
+
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          # Only needs the base of the branch
+          ref: ${{ github.head_ref }}
+          # All commits so we can commit
+          fetch-depth: 0
+          token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
+
+      - name: Filter list of PR files
+        id: pr-files
+        if: ${{ inputs.filter-by == 'only-pr-changed-files' }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CURRENT_REPO: ${{ github.repository }}
+          GH_API_URL: ${{ github.api_url }}
+        run: |
+            # Collect changed files from GitHub API (paginate)
+            # Requires jq (usually installed on ubuntu runners; if not, install it)
+            files_json="$(mktemp)"
+            page=1
+            per_page=100
+            : > "$files_json"
+
+            while :; do
+              resp="$(curl -sfL \
+                -H "Authorization: Bearer ${{ github.token }}" \
+                -H "Accept: application/vnd.github+json" \
+                "${GH_API_URL}/repos/${CURRENT_REPO}/pulls/${PR_NUMBER}/files?per_page=${per_page}&page=${page}")"
+              count="$(echo "$resp" | jq 'length')"
+              if [ "$count" -eq 0 ]; then
+                break
+              fi
+              echo "$resp" >> "$files_json"
+              page=$((page+1))
+            done
+
+            # Extract filenames, keep only relevant YAML (tune filters as you like)
+            # Include workflows + .github/*.yml/.yaml
+            changed_files="$(jq -r '.[].filename' "$files_json" \
+              | grep -E '^\.github/workflows/.*\.(yml|yaml)$|^\.github/.*\.(yml|yaml)$' \
+              || true)"
+
+            # Turn newline list into comma list
+            restrict_list="$(echo "$changed_files" | paste -sd, -)"
+            echo "Discovered list of filtered PR files for GHA-fix: ${restricted_list}"
+            echo "changed-files=${restrict_list}" >> $GITHUB_OUTPUT
+
+      - name: Run gha-fix pin and capture diff
+        id: pin
+        env:
+          # The token from the workflow itself, serving the pin for the ghes repos
+          GHES_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # When there's an OSS github marketplace action, then we need SaaS token
+          GITHUB_TOKEN: ${{ steps.gh-app-token.outputs.token }}
+          IGNORE_OWNERS: ${{ inputs.ignore-owners }}
+          IGNORE_DIRS: ${{ inputs.ignore-dirs }}
+          USE_STRICT_PINNING: ${{ inputs.use-strict-pinning }}
+          FILTER_BY: ${{ inputs.filter-by }}
+          LIST_RESTRICTED_FILES: ${{ steps.pr-files.outputs.changed-files }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -x
+
+          PIN_DIFF_FILE="$(mktemp)"
+          echo "diff_file=${PIN_DIFF_FILE}" >> "${GITHUB_OUTPUT}"
+
+          STRICT_PINNING=
+          if [ "${USE_STRICT_PINNING}" = "true" ]; then
+            STRICT_PINNING="--strict-pinning-202508"
+          fi
+
+          IGNORE_OWNERS_ARG=
+          if [ -n "${IGNORE_OWNERS}" ]; then
+            IGNORE_OWNERS_ARG="--ignore-owners=${IGNORE_OWNERS}"
+          fi
+
+          IGNORE_DIRS_ARG=
+          if [ -n "${IGNORE_DIRS}" ]; then
+            IGNORE_DIRS_ARG="--ignore-dirs=${IGNORE_DIRS}"
+          fi
+
+          RESTRICT_FILES_ARG=
+          if [ "${FILTER_BY}" = "only-pr-changed-files" ]; then
+            if [ -n "$LIST_RESTRICTED_FILES" ]; then
+              RESTRICT_FILES_ARG="--restrict-to-files=${LIST_RESTRICTED_FILES}"
+            else
+              echo "gha-fix does not match anything because the PR has no files!"
+              echo "has_changes=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          fi
+
+          echo "🏃 Running gha-fix pin ${IGNORE_DIRS_ARG} ${IGNORE_OWNERS_ARG} ${STRICT_PINNING} ${RESTRICT_FILES_ARG} -l debug"
+          docker run --rm -u "$(id -u):$(id -g)" \
+            -v "$(pwd):$(pwd)" -w "$(pwd)" \
+            -e HOME=/tmp -e GITHUB_API_URL -e GHES_GITHUB_TOKEN -e GITHUB_TOKEN \
+            ${{ inputs.sha-pinning-docker-image }} \
+            pin ${IGNORE_DIRS_ARG} ${IGNORE_OWNERS_ARG} ${STRICT_PINNING} ${RESTRICT_FILES_ARG} -l debug
+
+          git diff > "${PIN_DIFF_FILE}"
+
+          if [[ -s "${PIN_DIFF_FILE}" ]]; then
+            echo "has_changes=true" >> "${GITHUB_OUTPUT}"
+            cat "${PIN_DIFF_FILE}"
+          else
+            echo "has_changes=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Run gha-fix timeout and capture diff
+        id: timeout
+        if: ${{ inputs.gha-fix-include-timeout == 'true' }}
+        shell: bash
+        env:
+          # The token from the workflow itself, serving the pin for the ghes repos
+          GHES_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # When there's an OSS github marketplace action, then we need SaaS token
+          GITHUB_TOKEN: ${{ steps.gh-app-token.outputs.token }}
+        run: |
+          tree -a
+          set -x
+          TIMEOUT_DIFF_FILE="$(mktemp)"
+          echo "diff_file=${TIMEOUT_DIFF_FILE}" >> "${GITHUB_OUTPUT}"
+
+          echo "🏃 Running gha-fix timeout -l debug"
+          docker run --rm -u "$(id -u):$(id -g)" -v $(pwd):$(pwd) -w $(pwd) -e HOME=/tmp -e GITHUB_API_URL -e GHES_GITHUB_TOKEN -e GITHUB_TOKEN ${{ inputs.sha-pinning-docker-image }} timeout -l debug
+
+          git diff > "${TIMEOUT_DIFF_FILE}"
+
+          if [[ -s "${TIMEOUT_DIFF_FILE}" ]]; then
+            echo "has_changes=true" >> "${GITHUB_OUTPUT}"
+            cat "${TIMEOUT_DIFF_FILE}"
+          else
+            echo "has_changes=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+          # Just dont do that as review dog needs the changes
+          # git reset --hard HEAD
+
+      - name: Install reviewdog
+        if: steps.pin.outputs.has_changes == 'true' || steps.timeout.outputs.has_changes == 'true'
+        shell: bash
+        run: |
+          set -x
+          VERSION=0.21.0
+          TARGET=Linux_x86_64
+          SHA256_SUM=ad5ce7d5ffa52aaa7ec8710a8fa764181b6cecaab843cc791e1cce1680381569
+          curl --silent --show-error --fail --connect-timeout 3 --max-time 10 --retry 3 \
+            --location --remote-name \
+            "https://github.com/reviewdog/reviewdog/releases/download/v${VERSION}/reviewdog_${VERSION}_${TARGET}.tar.gz"
+          echo "${SHA256_SUM} reviewdog_${VERSION}_${TARGET}.tar.gz" | sha256sum -c
+          tar --extract --gzip --file "reviewdog_${VERSION}_${TARGET}.tar.gz" --verbose
+          sudo install reviewdog /usr/local/bin/reviewdog
+
+          rm -f LICENSE
+          rm -f reviewdog_0.21.0_Linux_x86_64.tar.gz
+           
+      - name: Report gha-fix pin suggestions with reviewdog
+        if: steps.pin.outputs.has_changes == 'true'
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEWDOG_GITHUB_API: ${{ github.api_url }}
+          REVIEWDOG_LOG_LEVEL: debug
+        shell: bash
+        run: |
+          set -x
+          # Using the PR -reporter=github-pr-check so it uses the check API for all the files outside of the PR by default
+          # TODO: Use the -reporter=github-pr-review for what's in the PR only
+          reviewdog -f=diff -f.diff.strip=1 -name="vionix gha pin" -reporter=github-pr-check -tee -filter-mode=file < "${{ steps.pin.outputs.diff_file }}"
+
+      - name: Report gha-fix timeout suggestions with reviewdog
+        if: inputs.enable-timout == 'true' && steps.timeout.outputs.has_changes == 'true'
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEWDOG_GITHUB_API: ${{ github.api_url }}
+          REVIEWDOG_LOG_LEVEL: debug
+        shell: bash
+        run: |
+          set -x
+          # Using the PR -reporter=github-pr-check so it uses the check API for all the files outside of the PR by default
+          # TODO: Use the -reporter=github-pr-review for what's in the PR only
+          reviewdog -f=diff -f.diff.strip=1 -name="vionix gha timeout" -reporter=github-pr-check -tee -filter-mode=diff < "${{ steps.timeout.outputs.diff_file }}"
+
+      - name: Clean reviewdog and other changes in the repo
+        run: |
+          rm -f reviewdog
+          git checkout -- README.md
+
+      - name: Commits the code to the repo with the pinned SHAs
+        if: inputs.gha-auto-commit && steps.pin.outputs.has_changes == 'true'
+        uses: stefanzweifel/git-auto-commit-action@e348103e9026cc0eee72ae06630dbe30c8bf7a79 # v5.1.0
+        id: auto-commit-action
+        with:
+          commit_user_name: "github-actions[bot]"
+          commit_user_email: "github-actions[bot]@users.noreply.github.com"
+          commit_author: "github-actions[bot] <github-actions[bot]@users.noreply.github.com>"
+          commit_message: ":octocat: :pushpin: pin gh-action with reviewdog gha-sha-pinning"
+          branch: ${{ github.head_ref }}
+          repository: ./
+
+      - name: Fail workflow
+        if: inputs.fail-on-error && (steps.pin.outputs.has_changes == 'true' || steps.timeout.outputs.has_changes == 'true')
+        shell: bash
+        run: |
+          echo "::error ::Failure for missing pinning versions and/or timeout properties!"
+          exit 1

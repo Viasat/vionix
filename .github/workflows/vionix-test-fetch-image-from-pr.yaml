@@ -12,6 +12,12 @@ on:
         description: 'The name of the key in Vault'
         required: false
         default: vionix_github-cosign-ecdsa-p256-key
+      github-actions-runner:
+        description: "Docker-in-docker (dind) runner to use base label"
+        required: false
+        type: string
+        # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
+        default: vionix
 
 permissions:
   contents: read
@@ -23,7 +29,7 @@ permissions:
 
 jobs:
   extract:
-    runs-on: vionix
+    runs-on: ${{ inputs.github-actions-runner }}
     name: 🔎 extract
     outputs:
       build-pr-revision: ${{ steps.find.outputs.build-pr-revision }}
@@ -162,7 +168,7 @@ jobs:
 
   sign:
     name: ✍️ sign
-    runs-on: vionix
+    runs-on: ${{ inputs.github-actions-runner }}
     needs: [extract]
     permissions:
       contents: read

@@ -1,0 +1,37 @@
+name: dot-env-to-ghaction-env
+description: From the .env file, expose of key-value pairs as env vars
+
+author: Vionix Platform
+
+branding:
+  icon: anchor
+  color: blue
+
+inputs:
+  dot-file-path:
+    description: "The name of the file"
+    required: true
+
+outputs:
+  existing-keys:
+    description: "The list of env keys published"
+    value: ${{ steps.env-file.outputs.existing-keys }}
+
+runs:
+  using: composite
+  steps:
+    - name: Load ${{ inputs.dot-file-path }} file
+      shell: bash
+      id: env-file
+      run: |
+        echo "[]" > keys.json
+        existingKeys=()
+        while IFS= read -r line; do
+          echo "$line" >> $GITHUB_ENV
+          KEY=$(echo $line | awk -F= '{ print $1 }')
+          existingKeys+=("$KEY")
+        done < ${{ inputs.dot-file-path }}
+
+        EXIST_KEYS=$(jq -c '. += $ARGS.positional' keys.json --args "${existingKeys[@]}")
+        echo "existing-keys=$EXIST_KEYS" >> $GITHUB_OUTPUT
+        rm -f keys.json

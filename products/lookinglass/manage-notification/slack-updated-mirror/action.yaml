@@ -116,12 +116,58 @@ runs:
             updatedTags = JSON.parse(updatedTagsJson);
           }
 
+          // Accepts vMAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH only
+          function parseSemVer(tagName) {
+            const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tagName);
+            if (!match) return null;
+          
+            return {
+              major: Number(match[1]),
+              minor: Number(match[2]),
+              patch: Number(match[3]),
+            };
+          }
+          
+          function compareSemVer(a, b) {
+            if (a.major !== b.major) return a.major - b.major;
+            if (a.minor !== b.minor) return a.minor - b.minor;
+            return a.patch - b.patch;
+          }
+          
+          function selectLatestTag(tags) {
+            if (!Array.isArray(tags) || tags.length === 0) return [];
+          
+            const semverTags = tags
+              .map(tag => ({
+                tag,
+                semver: parseSemVer(tag.name),
+              }))
+              .filter(entry => entry.semver !== null);
+          
+            // If semver tags exist, return only the highest semver tag
+            if (semverTags.length > 0) {
+              let latest = semverTags[0];
+              for (const entry of semverTags.slice(1)) {
+                if (compareSemVer(entry.semver, latest.semver) > 0) {
+                  latest = entry;
+                }
+              }
+              return [latest.tag];
+            }
+          
+            // Fallback: if no semver tags exist, keep latest item in insertion order
+            return [tags[tags.length - 1]];
+          }
+
           let updatedTagsSet = [];
+          let updatedTagsUpdateSet = [];
           if (updatedTags && updatedTags.updatedMetadataFilePath && updatedTags.updateRecord && updatedTags.updateRecord.length > 0) {
-            for (const tag of updatedTags.updateRecord) {
+            const selectedTags = selectLatestTag(updatedTags.updateRecord);
+            for (const tag of selectedTags) {
               const tagUrl = `${{ github.server_url }}/${{ inputs.mirror-repo-name }}/releases/tag/${tag.name}`;
               const tagValue = `:label: ${tag.name} at ${tag.sha.substring(0, 7)}`;
               updatedTagsSet.push(`<${tagUrl}|${tagValue}>`);
+              updatedTagsUpdateSet.push(`uses: ${{ inputs.mirror-repo-name }}@${tag.sha} # ${tag.name}`);
             }
 
             // comes in as "2d81f426793b077eee31d27ef9f6b38a23b1f0aa/mirrors/github.com/suzuki-shunsuke/pinact-action/UPSTREAM_UPDATES.md"
@@ -129,6 +175,12 @@ runs:
             const docsUrl = `<${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/${updateDocName}|UPSTREAM_UPDATES.md>`
             core.setOutput("tags-updates-doc-url", docsUrl);
             core.setOutput("tags-updates-list", updatedTagsSet.join(", "));
+
+            // Render as a single multiline block that users can copy/paste
+            const recommendationsBlock = updatedTagsUpdateSet
+              .map(line => `     - ${line}`)
+              .join('\n');
+            core.setOutput("tags-updates-recommendations", recommendationsBlock);
 
           } else {
             core.setOutput("tags-updates-doc-url", `Up-to-date!`);
@@ -157,50 +209,76 @@ runs:
           console.log(`Loaded the data for the mirror name '${{ inputs.mirror-repo-name }}': ${JSON.stringify(mirrorObj)}`);
           core.setOutput("json", JSON.stringify(mirrorObj));
 
-    - name: Parse the updated mirror record for the given Upstream URL ${{ inputs.upstream-url }}
+    - name: Parse the updated mirror record
       id: mirror-record
-      shell: bash
-      env: 
+      uses: actions/github-script@v8
+      env:
         EXISTING_RECORD_JSON: ${{ steps.existing-mirror-record.outputs.json }}
-      run: |
-        echo ${EXISTING_RECORD_JSON} | jq
-
-        # Extract fields using yq
-        name=$(echo ${EXISTING_RECORD_JSON} | jq -r '.name')
-        upstream=$(echo ${EXISTING_RECORD_JSON} | jq -r '.upstream')
-        requester=$(echo ${EXISTING_RECORD_JSON} | jq -r '.requester')
-        justification=$(echo ${EXISTING_RECORD_JSON} | jq -r '.justification')
-        team=$(echo ${EXISTING_RECORD_JSON} | jq -r '.team')
-        since=$(echo ${EXISTING_RECORD_JSON} | jq -r '.since')
-        marketplace=$(echo ${EXISTING_RECORD_JSON} | jq -r '.marketplace')
-        verified=$(echo ${EXISTING_RECORD_JSON} | jq -r '.verified')
-        ticket=$(echo ${EXISTING_RECORD_JSON} | jq -r '.ticket')
-        automation=$(echo ${EXISTING_RECORD_JSON} | jq -r '.automation')
-        notifications=$(echo ${EXISTING_RECORD_JSON} | jq -r '.notifications')
-
-        if [ "${marketplace}" == "null" ]; then
-          marketplace="Not published"
-        fi
-
-        echo "repository=${name}" >> $GITHUB_OUTPUT
-        echo "upstream=${upstream}" >> $GITHUB_OUTPUT
-        echo "requester=${requester}" >> $GITHUB_OUTPUT
-        echo "justification=${justification}" >> $GITHUB_OUTPUT
-        echo "team=${team}" >> $GITHUB_OUTPUT
-        echo "since=${since}" >> $GITHUB_OUTPUT
-        echo "marketplace=${marketplace}" >> $GITHUB_OUTPUT
-        echo "verified=${verified}" >> $GITHUB_OUTPUT
-        echo "ticket=${ticket}" >> $GITHUB_OUTPUT
-        echo "automation=${automation}" >> $GITHUB_OUTPUT
-        echo "notifications=${notifications}" >> $GITHUB_OUTPUT
-
-        UPSTREAM_ORG=$(echo "${upstream}" | awk -F'/' '{print $4}')
-        UPSTREAM_REPO=$(echo "${upstream}" | awk -F'/' '{print $5}' | sed 's/\.git$//')
-        SLACK_THREAD_ID=$(echo "${notifications}" | awk -F"/p" '{ print $2 }')
-        
-        echo "UPSTREAM_ORG=${UPSTREAM_ORG}" >> $GITHUB_OUTPUT
-        echo "UPSTREAM_REPO=${UPSTREAM_REPO}" >> $GITHUB_OUTPUT
-        echo "SLACK_THREAD_ID=${SLACK_THREAD_ID}" >> $GITHUB_OUTPUT
+      with:
+        script: |    
+          const raw = process.env.EXISTING_RECORD_JSON || '';
+          if (!raw.trim()) {
+            throw new Error('EXISTING_RECORD_JSON is empty');
+          }
+    
+          let rec;
+          try {
+            rec = JSON.parse(raw);
+          } catch (e) {
+            throw new Error(`EXISTING_RECORD_JSON is not valid JSON: ${e.message}\nFirst 300 chars:\n${raw.slice(0, 300)}`);
+          }
+    
+          const name = rec.name ?? '';
+          const upstream = rec.upstream ?? '';
+          const requester = rec.requester ?? '';
+          const justification = rec.justification ?? '';
+          const team = rec.team ?? '';
+          const since = rec.since ?? '';
+          const verified = rec.verified ?? '';
+          const ticket = rec.ticket ?? '';
+          const automation = rec.automation ?? '';
+          const notifications = rec.notifications ?? '';
+    
+          let marketplace = rec.marketplace;
+          if (marketplace == null || marketplace === '' || marketplace === 'null') {
+            marketplace = 'Not published';
+          }
+    
+          // Derive org/repo robustly
+          let upstreamOrg = '';
+          let upstreamRepo = '';
+          try {
+            const u = new URL(String(upstream));
+            const parts = u.pathname.replace(/^\/+/, '').split('/');
+            upstreamOrg = parts[0] || '';
+            upstreamRepo = (parts[1] || '').replace(/\.git$/, '');
+          } catch {
+            // fallback to empty
+          }
+    
+          // Slack thread id (everything after /p)
+          const slackThreadId = String(notifications).includes('/p')
+            ? String(notifications).split('/p')[1]
+            : '';
+    
+          // Outputs (multiline-safe automatically)
+          core.setOutput('repository', name);
+          core.setOutput('upstream', upstream);
+          core.setOutput('requester', requester);
+          core.setOutput('justification', justification);
+          core.setOutput('team', team);
+          core.setOutput('since', since);
+          core.setOutput('marketplace', marketplace);
+          core.setOutput('verified', verified);
+          core.setOutput('ticket', ticket);
+          core.setOutput('automation', automation);
+          core.setOutput('notifications', notifications);
+    
+          core.setOutput('UPSTREAM_ORG', upstreamOrg);
+          core.setOutput('UPSTREAM_REPO', upstreamRepo);
+          core.setOutput('SLACK_THREAD_ID', slackThreadId);
+    
+          core.info(`Parsed mirror record:\n${JSON.stringify(rec, null, 2)}`);
 
     - name: Retrieve the requester email for the user ${{ steps.mirror-record.outputs.requester }}
       id: owners-profile
@@ -289,7 +367,7 @@ runs:
                           },
                          {
                             "title": ":workingonit: Status",
-                            "value": "The Viasat Github Enterprise server repo ${{ inputs.mirror-repo-name }} has been updated with the Upstream. Make sure to verify the updates in the Update Logs with instructions on how to use the new versions!",
+                            "value": "The Viasat Github Enterprise server repo ${{ inputs.mirror-repo-name }} has been updated with the Upstream. Make sure to verify the updates references and use the latest tags specified below! \n```${{ steps.existing-mirror-record.outputs.tags-updates-recommendations }}```",
                             "short": false
                           }
                       ],

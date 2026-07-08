@@ -1,0 +1,34 @@
+name: pr-review-with-ai-action
+description: This github action provides LLM based automated PR review
+inputs:
+  pr_url:
+    description: 'The URL of the Pull Request to be analyzed'
+    required: true
+  github_token:
+    description: 'The PAT for the git user who has access to write reviews to the repo'
+    required: true
+  access_token:
+    required: true
+    description: 'API token for the APIgee Proxy server'
+  ignore_list:
+    description: 'A comma-separated list of items to ignore'
+    required: false
+  task_definition:
+    description: 'The task definition to provide to LLM'
+    required: false
+  max_tokens:
+    description: 'The maximum number of tokens in a message sent to the model. Reviews longer than this length will be condensed by LLM summary before review'
+    required: false
+    default: 32000
+runs:
+  using: docker
+  image: docker://<docker-registry>/pr-review-bot:17bab2d-develop
+  # env:
+  #   LOG_LEVEL: DEBUG
+  args:
+    - --pr_url=${{ inputs.pr_url }}
+    - --github_token=${{ inputs.github_token }}
+    - --ignore_list=${{ inputs.ignore_list }}
+    - --access_token=${{ inputs.access_token }}
+    - --max_tokens=${{ inputs.max_tokens }}
+    - --task_definition=${{ inputs.task_definition }}

@@ -1,0 +1,103 @@
+name: 📧 test-email-send
+run-name: Send 📧 email from ${{ inputs.email-list }} to ${{ inputs.email-from }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      email-from:
+        description: The email from sent
+        default: noreply@vionix.io
+        required: true
+      email-list:
+        description: 'Comma-separated list of recipient email addresses'
+        required: true
+        default: 'your_buddy@example.com'
+      email-header:
+        description: 'Email subject/header'
+        required: true
+        default: 'GitHub Actions Notification'
+      email-body:
+        description: 'Email body content'
+        required: true
+        default: 'This is a test email from GitHub Actions.'
+      email-format:
+        description: 'Email format: "html" or "text"'
+        required: true
+        default: 'text'
+
+jobs:
+  send-email:
+    name: 📤 email
+    runs-on: vionix
+    steps:
+      - name: Send Email
+        id: email
+        uses: Viasat/vionix/actions/messaging/email@main
+        with:
+          email-from:   ${{ inputs.email-from }}
+          email-list:   ${{ inputs.email-list }}
+          email-body:   ${{ inputs.email-body }}
+          email-header: ${{ inputs.email-header }}
+          email-format: ${{ inputs.email-format }}
+
+      - name: ✅ Email Success
+        if: success()
+        run: |
+          echo "✅ Email sent successfully!"
+          echo "──────────────────────────────"
+          echo "  Message ID : ${{ steps.email.outputs.message-id }}"
+          echo "  Accepted   : ${{ steps.email.outputs.accepted }}"
+          echo "  Rejected   : ${{ steps.email.outputs.rejected }}"
+          echo "  Pending    : ${{ steps.email.outputs.pending }}"
+          echo "  Response   : ${{ steps.email.outputs.response }}"
+          echo "──────────────────────────────"
+
+          cat >> $GITHUB_STEP_SUMMARY << 'EOF'
+          ## ✅ Email Sent Successfully
+
+          | Field      | Value |
+          |------------|-------|
+          | Message ID | `${{ steps.email.outputs.message-id }}` |
+          | Accepted   | `${{ steps.email.outputs.accepted }}` |
+          | Rejected   | `${{ steps.email.outputs.rejected }}` |
+          | Pending    | `${{ steps.email.outputs.pending }}` |
+          | Response   | `${{ steps.email.outputs.response }}` |
+
+          ### 📨 Request
+          | Field   | Value |
+          |---------|-------|
+          | From    | `${{ inputs.email-from }}` |
+          | To      | `${{ inputs.email-list }}` |
+          | Subject | `${{ inputs.email-header }}` |
+          | Format  | `${{ inputs.email-format }}` |
+          EOF
+
+      - name: ❌ Email Failed
+        if: failure()
+        run: |
+          echo "❌ Email failed to send!"
+          echo "──────────────────────────────"
+          echo "  From       : ${{ inputs.email-from }}"
+          echo "  To         : ${{ inputs.email-list }}"
+          echo "  Subject    : ${{ inputs.email-header }}"
+          echo "  Rejected   : ${{ steps.email.outputs.rejected }}"
+          echo "  Response   : ${{ steps.email.outputs.response }}"
+          echo "──────────────────────────────"
+
+          cat >> $GITHUB_STEP_SUMMARY << 'EOF'
+          ## ❌ Email Failed to Send
+
+          | Field    | Value |
+          |----------|-------|
+          | Rejected | `${{ steps.email.outputs.rejected }}` |
+          | Response | `${{ steps.email.outputs.response }}` |
+
+          ### 📨 Request
+          | Field   | Value |
+          |---------|-------|
+          | From    | `${{ inputs.email-from }}` |
+          | To      | `${{ inputs.email-list }}` |
+          | Subject | `${{ inputs.email-header }}` |
+          | Format  | `${{ inputs.email-format }}` |
+          EOF
+          exit 1

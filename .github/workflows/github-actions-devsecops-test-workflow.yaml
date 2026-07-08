@@ -2,13 +2,15 @@
 ####### Author: marcello.desales@example.com
 #######
 ####### Scans the github action workflows from a given github repository
-name: github-actions-devsecops-test-workflow
+# do not use the name for reusable workflows
+# name: github-actions-devsecops-test-workflow
 
+# Also ask users to specify concurrency at the specific workflows
 # Avoid multiple CI jobs to execute for multiple commits in a given branch
 # section #6: Saving Computation Time by Stopping Obsolete Workflows
-concurrency:
-  group: github-actions-devsecops-test-workflow-${{ github.ref }}-1
-  cancel-in-progress: true
+#concurrency:
+#  group: github-actions-devsecops-test-workflow-${{ github.ref }}-1
+#  cancel-in-progress: true
 
 on:
   # Manual workflow execution
@@ -22,7 +24,7 @@ on:
         required: false
         type: string
         # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
-        default: devsecops
+        default: vionix
 
       dont-fail-on-errors:
           description: "If the PR should pass even if the linter failed"
@@ -47,11 +49,11 @@ jobs:
     steps:
       - name: Checkout the current sources of repos without token
         if: ${{ inputs.private-repo-token == '' }}
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Checkout the current sources with secret GITOPS_GITHUB_DEPLOY_PAT
         if: ${{ inputs.private-repo-token != '' }}
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
 
@@ -126,7 +128,7 @@ jobs:
           mv -v workflows-linter.md-max workflows-linter.md
 
       - name: Add Lint PR Comment
-        uses: marocchino/sticky-pull-request-comment@v2.9.1
+        uses: marocchino/sticky-pull-request-comment@52423e01640425a022ef5fd42c6fb5f633a02728 # v2.9.1
         if: ${{ always() && github.event_name == 'pull_request' }}
         with:
           header: github-action-lint
@@ -138,7 +140,7 @@ jobs:
           cat workflows-linter.md >> $GITHUB_STEP_SUMMARY
 
       - name: Checkout Vionix Platform workflows
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: Viasat/vionix
           ref: main

@@ -1,0 +1,102 @@
+name: set-docker-image-settings
+description: Derive docker image settings from docker compose and export as outputs.
+author: vionix
+
+branding:
+  icon: package
+  color: blue
+
+inputs:
+  docker-compose-context:
+    description: Directory containing the docker compose file
+    required: false
+    default: "."
+
+  docker-compose-file:
+    description: Docker compose file name (relative to docker-compose-context)
+    required: false
+    default: docker-compose.yaml
+
+  docker-compose-service:
+    description: Docker compose service to inspect
+    required: true
+
+  docker-image-version:
+    description: Version string used to build the Artifactory URL (typically needs.code.outputs.gitopsDeployVersion)
+    required: true
+
+outputs:
+  defaultDockerRegistry:
+    description: Docker registry for the image
+    value: ${{ steps.set-values.outputs.defaultDockerRegistry }}
+  defaultDockerImageRepo:
+    description: Docker image repository without tag
+    value: ${{ steps.set-values.outputs.defaultDockerImageRepo }}
+  defaultDockerService:
+    description: Docker compose service name used
+    value: ${{ steps.set-values.outputs.defaultDockerService }}
+  originalDockerImageTag:
+    description: Original tag configured in the compose file (if any)
+    value: ${{ steps.set-values.outputs.originalDockerImageTag }}
+  githubRepoPaths:
+    description: Repository path translated for Artifactory URL links
+    value: ${{ steps.set-values.outputs.githubRepoPaths }}
+  dockerImageArtifactoryUrl:
+    description: Artifactory URL pointing to the image tag
+    value: ${{ steps.set-values.outputs.dockerImageArtifactoryUrl }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set docker image settings
+      id: set-values
+      shell: bash
+      working-directory: ${{ inputs.docker-compose-context }}
+      run: |
+        set -euo pipefail
+
+        env
+
+        # Find out the name of the docker image declared in the docker-compose image section of the default service
+        if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
+          DEFAULT_DOCKER_IMAGE_REPO=$(docker compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image')
+        else
+          DEFAULT_DOCKER_IMAGE_REPO=$(docker compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image')
+        fi
+
+        ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
+        DEFAULT_DOCKER_IMAGE_REPO=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $1 }')
+
+        echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
+        echo "ORIGINAL_DOCKER_IMAGE_TAG=${ORIGINAL_DOCKER_IMAGE_TAG}" >> $GITHUB_ENV
+
+        # The registry is the first part of the registry/repo/folder
+        DEFAULT_DOCKER_REGISTRY=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F "/" '{print $1}')
+        echo "DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}" >> $GITHUB_ENV
+
+        # Just break down the paths for links in artifactory
+        REGISTRY="${DEFAULT_DOCKER_REGISTRY}/"
+        GITHUB_REPOSITORY_PATHS=${DEFAULT_DOCKER_IMAGE_REPO/$REGISTRY/}
+        GITHUB_REPOSITORY_PATHS=$(echo ${GITHUB_REPOSITORY_PATHS} | sed -e "s/-/\//g")
+        GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS/$ORIGINAL_DOCKER_IMAGE_TAG}
+        echo "GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS}" >> $GITHUB_ENV
+
+        # Extract the first token, repository path, and image tag from the image string
+        ARTIFACTORY_REPO_TOKEN="$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | cut -d '.' -f1)"
+        ARTIFACTORY_REPO_PATH="$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F: '{print substr($1, index($1,"/")+1)}')"
+
+        # Construct the new artifactory URL
+        ARTIFACTORY_URL="https://<artifactory-host>/ui/repos/tree/General/${ARTIFACTORY_REPO_TOKEN}/${ARTIFACTORY_REPO_PATH}/${{ inputs.docker-image-version }}"
+        echo "ARTIFACTORY_URL=$ARTIFACTORY_URL" >> $GITHUB_ENV
+
+        if [ -z "${{ inputs.docker-compose-service }}" ] || [ -z "${DEFAULT_DOCKER_IMAGE_REPO}" ] || [ -z "${DEFAULT_DOCKER_REGISTRY}" ]; then
+          echo "ERROR: Couldn't define either ${{ inputs.docker-compose-service }}='${{ inputs.docker-compose-service }}' or DEFAULT_DOCKER_IMAGE_REPO='${DEFAULT_DOCKER_IMAGE_REPO} or DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}'. Check the logs!"
+          exit 1
+        fi
+
+        echo "defaultDockerImageRepo=$DEFAULT_DOCKER_IMAGE_REPO" >> $GITHUB_OUTPUT
+        echo "defaultDockerService=${{ inputs.docker-compose-service }}" >> $GITHUB_OUTPUT
+        echo "defaultDockerRegistry=$DEFAULT_DOCKER_REGISTRY" >> $GITHUB_OUTPUT
+        echo "originalDockerImageTag=$ORIGINAL_DOCKER_IMAGE_TAG" >> $GITHUB_OUTPUT
+        echo "githubRepoPaths=$GITHUB_REPOSITORY_PATHS" >> $GITHUB_OUTPUT
+        echo "dockerImageArtifactoryUrl=$ARTIFACTORY_URL" >> $GITHUB_OUTPUT

@@ -116,16 +116,34 @@ runs:
         REPOSITORY_DESCRIPTION: ${{ steps.validate.outputs.repository-description }}
         REPOSITORY_VISIBILITY: ${{ steps.validate.outputs.repository-visibility }}
         REPOSITORY_AUTO_INIT: ${{ steps.validate.outputs.repository-init }}
+        RESOLVED_EXPOSED_SECRETS: ${{ contains(github.event.issue.labels.*.name, 'Resolved Exposed Secrets') }}
       with:
         github-token: ${{ steps.authenticate.outputs.token }}
         script: |
-          return await github.rest.repos.createInOrg({
-            org: process.env.REPOSITORY_OWNER,
-            name: process.env.REPOSITORY_NAME,
-            description: process.env.REPOSITORY_DESCRIPTION,
-            visibility: process.env.REPOSITORY_VISIBILITY,
-            auto_init: process.env.REPOSITORY_AUTO_INIT,
-          })
+          try {
+            return await github.rest.repos.createInOrg({
+              org: process.env.REPOSITORY_OWNER,
+              name: process.env.REPOSITORY_NAME,
+              description: process.env.REPOSITORY_DESCRIPTION,
+              visibility: process.env.REPOSITORY_VISIBILITY,
+              auto_init: process.env.REPOSITORY_AUTO_INIT,
+            })
+
+          } catch (error) {
+            // : when a previous sync was blocked by GHAS secret-scanning push
+            // protection, the repo already exists (empty). If the requester resolved the
+            // exposed secrets and added the 'Resolved Exposed Secrets' label, reuse the
+            // existing repo so the sync can be resumed with '@vionix lgtm'.
+            const resolvedExposedSecrets = process.env.RESOLVED_EXPOSED_SECRETS === 'true'
+            if (resolvedExposedSecrets && error.status === 422) {
+              console.log(`Repo already exists and the 'Resolved Exposed Secrets' label is present: reusing it to resume the mirror sync.`)
+              return await github.rest.repos.get({
+                owner: process.env.REPOSITORY_OWNER,
+                repo: process.env.REPOSITORY_NAME,
+              })
+            }
+            throw error
+          }
 
     - name: Verify create repository results
       uses: actions/github-script@v6
@@ -142,6 +160,8 @@ runs:
 
           if (response.status == 201) {
             message = `@${process.env.ISSUE_AUTHOR} : Your ${repoType} repository has been created: ${response.data.html_url}`
+          } else if (response.status == 200) {
+            message = `@${process.env.ISSUE_AUTHOR} : Reusing the existing ${repoType} repository ${response.data.html_url} to resume the sync after the exposed secrets were resolved.`
           } else {
             message = `@${context.actor} : Workflow is either not authorized to create the ${repoType} repository or something went wrong.`
             core.setFailed(message)
@@ -174,27 +194,154 @@ runs:
         echo "* Repo: ${GITHUB_SERVER_URL}/${{ steps.validate.outputs.repository-owner }}/${{ steps.validate.outputs.repository-name }}" >> $GITHUB_STEP_SUMMARY
         echo "* Upstream: ${{ steps.validate.outputs.repository-url }}" >> $GITHUB_STEP_SUMMARY
 
+    # : the previous docker-based sync action swallowed 'git push' failures
+    # (e.g. GHAS secret-scanning push protection GH013), leaving the mirror empty and the
+    # job failing later with confusing errors. This inline sync captures the full git
+    # clone/push logs, detects exposed-secrets rejections, and surfaces the
+    # 'unblock-secret' URLs as step outputs so they can be reported back to the requester.
     - name: repo-sync
+      id: repo-sync
       if: ${{ inputs.mirror-repo == 'true' }}
-      uses: <your-org>/github-mirror-repo-sync-action@main
-      with:
-        target_repo: ${{ steps.validate.outputs.repository-owner }}/${{ steps.validate.outputs.repository-name }}
-        source_repo: ${{ steps.validate.outputs.repository-url }}
-        github_token: ${{ steps.authenticate.outputs.token }}
-        sync_tags: true
+      shell: bash
+      env:
+        GH_ENTERPRISE_TOKEN: ${{ steps.authenticate.outputs.token }}
+        SOURCE_REPO_URL: ${{ steps.validate.outputs.repository-url }}
+        TARGET_REPO: ${{ steps.validate.outputs.repository-owner }}/${{ steps.validate.outputs.repository-name }}
+      run: |
+        set -o pipefail
 
-    - name: Handle sync errors possibly due to secrets push protection GHAS 
-      if: ${{ failure() }}
+        SYNC_DIR="$(mktemp -d)"
+        SYNC_LOG="${SYNC_DIR}/sync.log"
+        TARGET_URL="${GITHUB_SERVER_URL}/${TARGET_REPO}"
+
+        echo "🔄 Mirroring '${SOURCE_REPO_URL}' -> '${TARGET_URL}'" | tee -a "${SYNC_LOG}"
+
+        git init --bare "${SYNC_DIR}/mirror.git" 2>&1 | tee -a "${SYNC_LOG}"
+        cd "${SYNC_DIR}/mirror.git"
+
+        # Authenticate to the GHES target the same way actions/checkout does, so the
+        # token never shows up in remote URLs nor in the captured sync logs.
+        BASIC_AUTH="$(printf 'x-access-token:%s' "${GH_ENTERPRISE_TOKEN}" | base64 | tr -d '\n')"
+        git config "http.${GITHUB_SERVER_URL}/.extraheader" "AUTHORIZATION: basic ${BASIC_AUTH}"
+
+        git remote add upstream "${SOURCE_REPO_URL}"
+        git remote add mirror "${TARGET_URL}"
+
+        echo "⤵️ Fetching all branches and tags from the upstream" | tee -a "${SYNC_LOG}"
+        git fetch upstream --prune --tags '+refs/heads/*:refs/remotes/upstream/*' 2>&1 | tee -a "${SYNC_LOG}"
+
+        SYNC_EXIT=0
+        echo "⤴️ Pushing all branches to the mirror" | tee -a "${SYNC_LOG}"
+        git push mirror '+refs/remotes/upstream/*:refs/heads/*' 2>&1 | tee -a "${SYNC_LOG}" || SYNC_EXIT=$?
+
+        echo "⤴️ Pushing all tags to the mirror" | tee -a "${SYNC_LOG}"
+        git push mirror --tags 2>&1 | tee -a "${SYNC_LOG}" || SYNC_EXIT=$?
+
+        # Load the captured logs of the push attempts and identify GHAS secret-scanning
+        # push protection rejections (GH013), extracting the unblock-secret URLs.
+        UNBLOCK_URLS="$(grep -oE 'https?://[^ ]+/security/secret-scanning/unblock-secret/[A-Za-z0-9]+' "${SYNC_LOG}" | sort -u || true)"
+        if grep -qE 'GH013|secret-scanning/unblock-secret' "${SYNC_LOG}"; then
+          EXPOSED_SECRETS=true
+        else
+          EXPOSED_SECRETS=false
+        fi
+
+        echo "exposed-secrets=${EXPOSED_SECRETS}" >> "${GITHUB_OUTPUT}"
+        {
+          echo "unblock-urls<<__EOF__"
+          echo "${UNBLOCK_URLS}"
+          echo "__EOF__"
+        } >> "${GITHUB_OUTPUT}"
+        {
+          echo "sync-log-excerpt<<__EOF__"
+          grep -E '^remote:|rejected|error:|GH013' "${SYNC_LOG}" | head -n 100 || true
+          echo "__EOF__"
+        } >> "${GITHUB_OUTPUT}"
+
+        if [ "${SYNC_EXIT}" != "0" ]; then
+          if [ "${EXPOSED_SECRETS}" == "true" ]; then
+            echo "❌ Mirror sync rejected by GHAS secret-scanning push protection (GH013)"
+            echo "🔐 Unblock-secret URLs detected in the push logs:"
+            echo "${UNBLOCK_URLS}"
+          else
+            echo "❌ Mirror sync failed. See the captured logs above."
+          fi
+          exit "${SYNC_EXIT}"
+        fi
+        echo "✅ Mirror sync completed successfully"
+
+    - name: Fetch the default branch from upstream to make sure it gets set correctly
+      id: upstream-metadata
+      shell: bash
+      run: |
+        DEFAULT_BRANCH=$(curl -s -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ inputs.github-dotcom-token }}" \
+          https://api.github.com/repos/${{ steps.upstream-settings.outputs.upstream-org }}/${{ steps.upstream-settings.outputs.upstream-repo }} | jq -r .default_branch)
+        echo "default-branch=$DEFAULT_BRANCH" >> $GITHUB_OUTPUT
+
+    - name: Set the defalt branch in the mirror repo as ${{ steps.upstream-metadata.outputs.default-branch }}
+      shell: bash
+      run: |
+        curl -X PATCH \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ steps.authenticate.outputs.token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ steps.validate.outputs.repository-owner }}/${{ steps.validate.outputs.repository-name }} \
+          -d '{ "default_branch": "${{ steps.upstream-metadata.outputs.default-branch }}" }'  
+
+    # : surface the GHAS push protection rejection back to the requester with
+    # the exact unblock-secret URLs and the steps to resume the mirror request.
+    - name: Surface GHAS push protection exposed secrets back to the requester
+      if: ${{ failure() && steps.repo-sync.outputs.exposed-secrets == 'true' }}
       uses: actions/github-script@v6
       env:
         REPOSITORY_OWNER: ${{ steps.validate.outputs.repository-owner }}
         REPOSITORY_NAME: ${{ steps.validate.outputs.repository-name }}
+        ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+        UNBLOCK_URLS: ${{ steps.repo-sync.outputs.unblock-urls }}
+        SYNC_LOG_EXCERPT: ${{ steps.repo-sync.outputs.sync-log-excerpt }}
       with:
         github-token: ${{ steps.authenticate.outputs.token }}
         script: |
+          const mirrorUrl = `${{ github.server_url }}/${process.env.REPOSITORY_OWNER}/${process.env.REPOSITORY_NAME}`
+          const runUrl = `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`
+          const urls = (process.env.UNBLOCK_URLS || '').split('\n').map(u => u.trim()).filter(Boolean)
+          const urlList = urls.length
+            ? urls.map(u => `* ${u}`).join('\n')
+            : `* No URL could be parsed: check the [sync logs](${runUrl}) for the \`unblock-secret\` URLs.`
+
+          // Tag the issue so the state is visible and auditable
+          try {
+            await github.rest.issues.addLabels({
+              ...context.repo,
+              issue_number: context.issue.number,
+              labels: ['Exposed Secrets']
+            })
+          } catch (e) { console.log(`Could not add the 'Exposed Secrets' label: ${e.message}`) }
+
           const body = `
-          @${context.actor} : In case, the repo is created at ${{ github.server_url }}/${process.env.REPOSITORY_OWNER}/${process.env.REPOSITORY_NAME}, but
-          fails to sync because of GHAS secrets push protection, you may add the label 'force' and then execute '/lgtm'.
+          # 🔐 GHAS Push Protection blocked the mirror sync
+          @${process.env.ISSUE_AUTHOR} : The mirror repo ${mirrorUrl} was created, but pushing the upstream history was **rejected by GHAS secret-scanning push protection** (\`GH013\`): the upstream git history contains secrets (usually test fixtures).
+
+          ## 🚧 How to resolve
+          1. Open each unblock-secret URL below and review the detected secret.
+          2. Mark it as **It's used in tests** (or the appropriate reason) and confirm to allow it.
+          3. Add the label \`Resolved Exposed Secrets\` to this issue.
+          4. Comment \`@vionix lgtm\` again to resume the mirror sync.
+
+          ## 🔑 Secrets to unblock
+          ${urlList}
+
+          <details>
+            <summary>Push rejection log excerpt</summary>
+
+          \`\`\`text
+          ${process.env.SYNC_LOG_EXCERPT || '(no excerpt captured)'}
+          \`\`\`
+          </details>
+
+          * Label 'Exposed Secrets' added.
+          * Automation: ${runUrl}
           `
 
           github.rest.issues.createComment({
@@ -202,6 +349,42 @@ runs:
             issue_number: context.issue.number,
             body
           })
+
+    # : skip this generic comment when the failure is the pending GHAS
+    # exposed-secrets state ('Exposed Secrets' label without 'Resolved Exposed Secrets'):
+    # in that case the validate step already posted the '🔐 GHAS Push Protection' guidance.
+    - name: Handle sync errors NOT related to secrets push protection GHAS
+      if: ${{ failure() && steps.repo-sync.outputs.exposed-secrets != 'true' && !(contains(github.event.issue.labels.*.name, 'Exposed Secrets') && !contains(github.event.issue.labels.*.name, 'Resolved Exposed Secrets')) }}
+      uses: actions/github-script@v6
+      env:
+        REPOSITORY_OWNER: ${{ steps.validate.outputs.repository-owner }}
+        REPOSITORY_NAME: ${{ steps.validate.outputs.repository-name }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const runUrl = `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`
+          const body = `
+          @${context.actor} : The repo may have been created at ${{ github.server_url }}/${process.env.REPOSITORY_OWNER}/${process.env.REPOSITORY_NAME},
+          but the fulfillment failed for a reason other than GHAS secrets push protection. Check the [workflow run logs](${runUrl}) and retry with \`@vionix lgtm\` once addressed.
+          `
+
+          github.rest.issues.createComment({
+            ...context.repo,
+            issue_number: context.issue.number,
+            body
+          })
+
+    - name: Remove the 'Exposed Secrets' label after a successful sync
+      if: ${{ inputs.mirror-repo == 'true' }}
+      shell: bash
+      run: |
+        echo "Removing the label 'Exposed Secrets' if present (best-effort)"
+        curl -L \
+          -X DELETE \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ steps.authenticate.outputs.token }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels/Exposed%20Secrets || true
 
     - name: Close issue
       uses: actions/github-script@v6

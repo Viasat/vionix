@@ -1,0 +1,155 @@
+# reviews any code with claude code
+on:
+  workflow_call:
+    inputs:
+      github-actions-runner:
+        description: Runner label to execute the review job
+        required: false
+        type: string
+        default: vionix
+
+      gcp-project-id:
+        description: GCP project for Vertex AI
+        required: false
+        type: string
+        default: <gcp-project>
+
+      gcp-location:
+        description: Vertex AI location
+        required: false
+        type: string
+        default: us-east5
+
+      model-id:
+        description: Claude model on Vertex
+        required: false
+        type: string
+        default: claude-opus-4-8
+
+      pr-url:
+        description: Pull request URL to review
+        required: true
+        type: string
+
+      task-definition:
+        description: Review instructions/task definition
+        required: false
+        type: string
+        default: |
+          You are an expert code reviewer. Review the pull request for correctness, security, and maintainability.
+
+      ignore-list:
+        description: Comma-separated file patterns to ignore
+        required: false
+        type: string
+        default: "*lock.json"
+
+      modify-previous:
+        description: Update prior sticky comment
+        required: false
+        type: string
+        default: "true"
+
+      show-full-output:
+        description: Expose full Claude output logs
+        required: false
+        type: string
+        default: "false"
+
+      fail-on-ai-error:
+        description: Fail workflow when Claude result has error
+        required: false
+        type: boolean
+        default: false
+
+    secrets:
+      github-token:
+        description: the PR token
+        required: true
+
+      gcp-credentials-json:
+        description: Optional GCP service account JSON credentials
+        required: false
+
+jobs:
+  vionix-ai-claude:
+    name: ✴️ claude
+    runs-on: ${{ inputs.github-actions-runner }}
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+      issues: write
+
+    outputs:
+      execution-file: ${{ steps.ai_review.outputs.execution-file }}
+      session-id: ${{ steps.ai_review.outputs.session-id }}
+      review-markdown: ${{ steps.ai_review.outputs.review-markdown }}
+      review-json: ${{ steps.ai_review.outputs.review-json }}
+      has-error: ${{ steps.ai_review.outputs.has-error }}
+      error-message: ${{ steps.ai_review.outputs.error-message }}
+
+    steps:
+      - name: Perform LLM based automated review with Anthropic Claude on Vertex AI
+        id: ai_review
+        uses: Viasat/vionix/actions/ai/llm/gcp-anthropic-pr-review@main
+        with:
+          github-token: ${{ secrets.github-token }}
+          pr-url: ${{ inputs.pr-url }}
+          gcp-project-id: ${{ inputs.gcp-project-id }}
+          gcp-location: ${{ inputs.gcp-location }}
+          gcp-credentials-json: ${{ secrets.gcp-credentials-json }}
+          model-id: ${{ inputs.model-id }}
+          modify-previous: ${{ inputs.modify-previous }}
+          show-full-output: ${{ inputs.show-full-output }}
+          task-definition: ${{ inputs.task-definition }}
+          ignore-list: ${{ inputs.ignore-list }}
+
+      - name: Review summary prepared
+        shell: bash
+        env:
+          REVIEW: ${{ steps.ai_review.outputs.review-markdown }}
+          JSON: ${{ steps.ai_review.outputs.review-json }}
+          EXEC_FILE: ${{ steps.ai_review.outputs.execution-file }}
+          SESSION_ID: ${{ steps.ai_review.outputs.session-id }}
+          HAS_ERROR: ${{ steps.ai_review.outputs.has-error }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${REVIEW// }" ]]; then
+            echo "ERROR: Empty review-markdown from ai_review output"
+            exit 1
+          fi
+
+          {
+            echo "${REVIEW}"
+            echo
+            echo "<details><summary>Claude execution debug (click to expand)</summary>"
+            echo
+            echo "- session_id: ${SESSION_ID}"
+            echo "- has_error: ${HAS_ERROR}"
+            echo "- execution_file: ${EXEC_FILE}"
+            echo
+            echo '```json'
+            echo "${JSON}"
+            echo '```'
+            echo
+            echo "</details>"
+          } >> review.md
+          cat review.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sticky PR comment with review
+        if: ${{ steps.ai_review.outputs.review-markdown != '' }}
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          header: claude-pr-review
+          message: ${{ steps.ai_review.outputs.review-markdown }}
+
+      - name: Fail if Claude reported an error
+        if: ${{ inputs.fail-on-ai-error && steps.ai_review.outputs.has-error == 'true' }}
+        shell: bash
+        run: |
+          echo "Claude review returned error:"
+          echo "${{ steps.ai_review.outputs.error-message }}"
+          exit 1

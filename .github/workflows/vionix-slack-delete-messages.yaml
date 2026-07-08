@@ -1,0 +1,244 @@
+name: 🔥 vionix-slack-delete-messages
+run-name: 🔥 Delete Slack Thread Message at ${{ inputs.slack-thread-url }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      slack-thread-url:
+        description: 'Full Slack thread URL (e.g., https://company.slack.com/archives/<slack-channel-id>/p1769215762807679)'
+        required: true
+        type: string
+      confirmation_mode:
+        description: 'Require manual approval before deletion?'
+        required: true
+        type: choice
+        default: 'with'
+        options:
+          - 'with'
+          - 'without'
+      github-actions-runner:
+        description: "Docker-in-docker (dind) runner to use base label"
+        required: false
+        type: string
+        # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
+        default: vionix
+
+jobs:
+  parse_and_prepare:
+    runs-on: ${{ inputs.github-actions-runner }}
+    outputs:
+      input_url: ${{ steps.parse.outputs.input_url }}
+      workspace: ${{ steps.parse.outputs.workspace }}
+      channel: ${{ steps.parse.outputs.channel }}
+      ts: ${{ steps.parse.outputs.ts }}
+      is_top_level: ${{ steps.parse.outputs.is_top_level }}
+    steps:
+      - name: Parse Slack Thread Info
+        id: parse
+        uses: actions/github-script@v8
+        env:
+          INPUT_SLACK_THREAD_URL: ${{ inputs.slack-thread-url }}
+        with:
+          script: |
+            const url = process.env.INPUT_SLACK_THREAD_URL;
+  
+            core.info(`🔍 Input URL received: ${url}`);
+  
+            // Extract workspace name, channel, and timestamp from any Slack domain
+            // Format: https://WORKSPACE.slack.com/archives/CHANNELID/pTIMESTAMP?...
+            const urlMatch = url.match(/https:\/\/([a-zA-Z0-9\-]+)\.slack\.com\/archives\/([A-Z0-9]+)\/p(\d+)(?:\?([^#]+))?/);
+  
+            if (!urlMatch) {
+              core.error(`❌ Failed to parse URL`);
+              core.error(`Expected format: https://WORKSPACE.slack.com/archives/CXXXXXXXXXX/pTIMESTAMP`);
+              core.error(`Received: ${url}`);
+              throw new Error('Unable to parse Slack thread URL.');
+            }
+  
+            const workspace = urlMatch[1];
+            const channel = urlMatch[2];
+            const pval = urlMatch[3];
+            const queryString = urlMatch[4] || '';
+  
+            const ts = `${pval.slice(0, -6)}.${pval.slice(-6)}`;
+  
+            // Determine if top-level or reply by checking for thread_ts parameter
+            let isTopLevel = true;
+            let threadTs = '';
+            if (queryString) {
+              const params = new URLSearchParams(queryString);
+              if (params.has('thread_ts')) {
+                isTopLevel = false;
+                threadTs = params.get('thread_ts') || '';
+                core.info(`ℹ️  This is a THREAD REPLY (thread_ts=${threadTs})`);
+              }
+            }
+  
+            if (isTopLevel) {
+              core.info(`ℹ️  This is a TOP-LEVEL MESSAGE`);
+            }
+  
+            // Outputs for downstream jobs and summaries
+            core.setOutput('input_url', url);
+            core.setOutput('workspace', workspace);
+            core.setOutput('channel', channel);
+            core.setOutput('ts', ts);
+            core.setOutput('is_top_level', isTopLevel ? 'true' : 'false');
+            core.setOutput('thread_ts', threadTs);
+  
+            core.info('✅ URL parsing completed successfully');
+
+      - name: Write Parse Summary
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" << 'EOF'
+          # 🔎 Slack URL Parse Report
+  
+          ## 📥 Input
+          - **Slack URL**: ${{ steps.parse.outputs.input_url }}
+  
+          ## 🧩 Extracted values
+          | Field | Value |
+          |------|-------|
+          | **Workspace** | `${{ steps.parse.outputs.workspace }}` |
+          | **Channel ID** | `${{ steps.parse.outputs.channel }}` |
+          | **Message TS (used for deletion)** | `${{ steps.parse.outputs.ts }}` |
+          | **Top-level?** | `${{ steps.parse.outputs.is_top_level }}` |
+  
+          ## ✅ Next step
+          The delete job will call `chat.delete` with:
+          - `channel=${{ steps.parse.outputs.channel }}`
+          - `ts=${{ steps.parse.outputs.ts }}`
+  
+          EOF
+
+  review_deletion:
+    runs-on: ${{ inputs.github-actions-runner }}
+    needs: parse_and_prepare
+    environment:
+      name: slack-deletion-approval
+    steps:
+      - name: ⚠️ Display Deletion Warning (Confirmation Required)
+        if: github.event.inputs.confirmation_mode == 'with'
+        run: |
+          cat << 'EOF'
+          
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                    ⚠️  DELETION WARNING ⚠️                       ║
+          ║                                                                ║
+          ║  You are about to PERMANENTLY DELETE a Slack message!         ║
+          ║                                                                ║
+          ║  This action CANNOT be undone.                                ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+          
+          EOF
+          
+          echo "📋 Deletion Details:"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Slack Workspace: ${{ needs.parse_and_prepare.outputs.workspace }}"
+          echo "  Channel ID:      ${{ needs.parse_and_prepare.outputs.channel }}"
+          echo "  Message ID:      ${{ needs.parse_and_prepare.outputs.ts }}"
+          echo "  Message Type:    ${{ needs.parse_and_prepare.outputs.is_top_level == 'true' && '🔝 Top-Level Message' || '💬 Thread Reply' }}"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo ""
+          echo "⏳ WAITING FOR APPROVAL..."
+          echo "   Check the 'Review deployments' section to approve or reject."
+          echo ""
+
+      - name: ⚡ Bypass Warning (No Confirmation Required)
+        if: github.event.inputs.confirmation_mode == 'without'
+        run: |
+          echo ""
+          echo "⚡ Operating in NO CONFIRMATION mode"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Workspace: ${{ needs.parse_and_prepare.outputs.workspace }}"
+          echo "  Channel:   ${{ needs.parse_and_prepare.outputs.channel }}"
+          echo "  Timestamp: ${{ needs.parse_and_prepare.outputs.ts }}"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Proceeding to deletion..."
+          echo ""
+
+  delete_message:
+    runs-on: ${{ inputs.github-actions-runner }}
+    needs: [parse_and_prepare, review_deletion]
+    steps:
+      - name: Delete Slack Message
+        id: delete
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
+          CHANNEL: ${{ needs.parse_and_prepare.outputs.channel }}
+          TIMESTAMP: ${{ needs.parse_and_prepare.outputs.ts }}
+          CONFIRMATION_MODE: ${{ github.event.inputs.confirmation_mode }}
+        run: |
+          echo "🗑️  Deleting Slack message..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "Channel: $CHANNEL"
+          echo "Timestamp: $TIMESTAMP"
+          echo "Mode: $([ "$CONFIRMATION_MODE" = 'with' ] && echo '✅ With Confirmation' || echo '⚡ Without Confirmation')"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          
+          # Call Slack API and capture both response body and HTTP status
+          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST \
+            'https://slack.com/api/chat.delete' \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
+            -d "{\"channel\": \"$CHANNEL\", \"ts\": \"$TIMESTAMP\"}")
+          
+          # Split response and HTTP status code
+          HTTP_STATUS=$(echo "$RESPONSE" | tail -n1)
+          BODY=$(echo "$RESPONSE" | head -n-1)
+          
+          echo "📡 HTTP Status: $HTTP_STATUS"
+          echo "📦 API Response: $BODY"
+          
+          # Store for summary step
+          echo "http_status=$HTTP_STATUS" >> $GITHUB_OUTPUT
+          echo "response_body=$BODY" >> $GITHUB_OUTPUT
+          
+          # Check if deletion was successful
+          if echo "$BODY" | grep -q '"ok":true'; then
+            echo ""
+            echo "✅ Message deleted successfully!"
+            echo "success=true" >> $GITHUB_OUTPUT
+          else
+            echo ""
+            echo "❌ Deletion failed. Check response body above."
+            echo "success=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+      - name: Generate Step Summary
+        if: always()
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << 'EOF'
+          # 🗑️ Slack Message Deletion Report
+          
+          ## ⚙️ Execution Settings
+          | Field | Value |
+          |-------|-------|
+          | **Confirmation Mode** | ${{ github.event.inputs.confirmation_mode == 'with' && '✅ **With User Confirmation**' || '⚡ **Without Confirmation** (Advanced User)' }} |
+          | **Requestor** | `${{ github.actor }}` |
+          | **Timestamp** | `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}` |
+          
+          ## 📋 Deletion Details
+          | Field | Value |
+          |-------|-------|
+          | **Input URL** | `${{ github.event.inputs.slack-thread-url }}` |
+          | **Slack Workspace** | `${{ needs.parse_and_prepare.outputs.workspace }}` (Slack Account: **${{ needs.parse_and_prepare.outputs.workspace }}**) |
+          | **Channel ID** | `${{ needs.parse_and_prepare.outputs.channel }}` |
+          | **Message ID** | `${{ needs.parse_and_prepare.outputs.ts }}` |
+          | **Message Type** | ${{ needs.parse_and_prepare.outputs.is_top_level == 'true' && '🔝 Top-Level Message' || '💬 Thread Reply' }} |
+          
+          ## 📡 API Response
+          | Field | Value |
+          |-------|-------|
+          | **HTTP Status** | `${{ steps.delete.outputs.http_status }}` |
+          | **Status** | ${{ steps.delete.outputs.success == 'true' && '✅ **SUCCESS - Message Deleted**' || '❌ **FAILED - See details below**' }} |
+          | **Response** | `${{ steps.delete.outputs.response_body }}` |
+          
+          ---
+          
+          ${{ steps.delete.outputs.success == 'true' && '✅ **Deletion completed successfully!**' || '❌ **Deletion failed. Please review the API response above.**' }}
+          
+          EOF

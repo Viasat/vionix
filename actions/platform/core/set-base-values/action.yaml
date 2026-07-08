@@ -1,0 +1,226 @@
+name: set-base-values
+description: Derive standard workflow build metadata (versions, tags, committer) and export as outputs.
+author: vionix
+
+branding:
+  icon: activity
+  color: blue
+
+inputs:
+  docker-context-path:
+    description: Directory that represents the docker build context (used for dockerContextPath output)
+    required: false
+    default: "."
+
+  docker-image-version-override:
+    description: Override DEFAULT_DOCKER_IMAGE_VERSION used for docker image tags (e.g., PR head SHA)
+    required: false
+    default: ""
+
+  git-sha-override:
+    description: Override SHA used to derive gitShortSha and the default app version for branch builds
+    required: false
+    default: ""
+
+  branch-tag-override:
+    description: Override branch tag used for versioning (e.g., PR head ref)
+    required: false
+    default: ""
+
+  use-before-merge-sha-for-tags:
+    description: If true and ref_type==tag, set DEFAULT_DOCKER_IMAGE_VERSION to the commit before merge
+    required: false
+    default: "false"
+
+  use-tag-name-as-version:
+    description: If true and ref_type==tag, set NEXT_PUBLIC_APP_VERSION to github.ref_name
+    required: false
+    default: "false"
+
+outputs:
+  githubActionJobName:
+    description: The job name url used in downstream summaries
+    value: ${{ steps.set-values.outputs.githubActionJobName }}
+  githubActionJobUrl:
+    description: The job URL for the current workflow run
+    value: ${{ steps.set-values.outputs.githubActionJobUrl }}
+  githubActionRunId:
+    description: The workflow run id
+    value: ${{ steps.set-values.outputs.githubActionRunId }}
+  githubOrg:
+    description: GitHub organization/owner
+    value: ${{ steps.set-values.outputs.githubOrg }}
+  dockerContextPath:
+    description: Docker context path used by the workflow
+    value: ${{ steps.set-values.outputs.dockerContextPath }}
+
+  defaultDockerImageVersion:
+    description: Default docker image version used for tagging
+    value: ${{ steps.set-values.outputs.defaultDockerImageVersion }}
+  defaultDockerImageBranchTag:
+    description: Branch (or tag) name derived from the ref
+    value: ${{ steps.set-values.outputs.defaultDockerImageBranchTag }}
+  defaultDockerImageBranchTagForVersion:
+    description: Branch (or tag) name sanitized for version strings
+    value: ${{ steps.set-values.outputs.defaultDockerImageBranchTagForVersion }}
+  defaultDockerImageBranchShaTag:
+    description: Short SHA + branch tag string
+    value: ${{ steps.set-values.outputs.defaultDockerImageBranchShaTag }}
+
+  jobStartTimestamp:
+    description: Unix timestamp for job start
+    value: ${{ steps.set-values.outputs.jobStartTimestamp }}
+  gitShortSha:
+    description: Short git SHA
+    value: ${{ steps.set-values.outputs.gitShortSha }}
+  committerName:
+    description: Committer name
+    value: ${{ steps.set-values.outputs.committerName }}
+  committerEmail:
+    description: Committer email
+    value: ${{ steps.set-values.outputs.committerEmail }}
+  buildDateTime:
+    description: Build date/time string
+    value: ${{ steps.set-values.outputs.buildDateTime }}
+
+  gitopsDeployVersion:
+    description: Version string used by gitops deploy workflows
+    value: ${{ steps.set-values.outputs.gitopsDeployVersion }}
+
+  gitopsDeployEnv:
+    description: GitOps target environment (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeployEnv }}
+  gitopsDeployUrl:
+    description: GitOps target URL (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeployUrl }}
+  gitopsDeploySegment:
+    description: GitOps target segment (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeploySegment }}
+  gitopsDeployTargetRepo:
+    description: GitOps target repository (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeployTargetRepo }}
+  gitopsDeployTargetRepoBranch:
+    description: GitOps target repository branch (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeployTargetRepoBranch }}
+  gitopsDeployTargetProvider:
+    description: GitOps target provider (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeployTargetProvider }}
+  gitopsDeployTargetRegion:
+    description: GitOps target region (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeployTargetRegion }}
+  gitopsDeployTargetType:
+    description: GitOps target type (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeployTargetType }}
+  gitopsDeployTargetKey:
+    description: GitOps target key (if configured)
+    value: ${{ steps.set-values.outputs.gitopsDeployTargetKey }}
+  githubDeployFile:
+    description: GitHub action file path used as gitops deploy target (if configured)
+    value: ${{ steps.set-values.outputs.githubDeployFile }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set base values
+      id: set-values
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        DOCKER_CONTEXT_PATH="${{ inputs.docker-context-path }}"
+
+        # Derive branch tag (caller may override for PRs)
+        if [ "${{ inputs.branch-tag-override }}" != "" ]; then
+          BRANCH_TAG="${{ inputs.branch-tag-override }}"
+        else
+          REMOVE="refs/heads/"
+          BRANCH_TAG=${GITHUB_REF/$REMOVE/}
+          REMOVE="refs/tags/"
+          BRANCH_TAG=${BRANCH_TAG/$REMOVE/}
+        fi
+        echo "BRANCH_TAG=${BRANCH_TAG}" >> "$GITHUB_ENV"
+
+        # Docker image version (caller may override for PR head SHA)
+        if [ "${{ inputs.docker-image-version-override }}" != "" ]; then
+          DEFAULT_DOCKER_IMAGE_VERSION="${{ inputs.docker-image-version-override }}"
+        else
+          if [ "${{ inputs.use-before-merge-sha-for-tags }}" == "true" ] && [ "${{ github.ref_type }}" == "tag" ]; then
+            echo "Retrieving the last commit before the merge, which is the top of the develop branch"
+            git --no-pager log --format="%h %B" --oneline -n 5
+            BEFORE_MERGE_SHA=$(git --no-pager rev-list HEAD^1..HEAD --max-parents=1 --max-count=1)
+            DEFAULT_DOCKER_IMAGE_VERSION="${BEFORE_MERGE_SHA}"
+          else
+            DEFAULT_DOCKER_IMAGE_VERSION="${GITHUB_SHA}"
+          fi
+        fi
+        echo "DEFAULT_DOCKER_IMAGE_VERSION=${DEFAULT_DOCKER_IMAGE_VERSION}" >> "$GITHUB_ENV"
+
+        # Normalized branch tag for versions
+        BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG} | sed -e 's/\//-/g')
+        BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG_FOR_VERSION} | sed -e 's/#/-/g')
+        echo "BRANCH_TAG_FOR_VERSION=${BRANCH_TAG_FOR_VERSION}" >> "$GITHUB_ENV"
+
+        # Short SHA (caller may override for PR head SHA)
+        if [ "${{ inputs.git-sha-override }}" != "" ]; then
+          SHA_FOR_SHORT="${{ inputs.git-sha-override }}"
+        else
+          SHA_FOR_SHORT="${GITHUB_SHA}"
+        fi
+        GIT_SHORT_SHA=${SHA_FOR_SHORT:0:7}
+        echo "GIT_SHORT_SHA=${GIT_SHORT_SHA}" >> "$GITHUB_ENV"
+
+        BRANCH_SHA_TAG="${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}"
+        echo "BRANCH_SHA_TAG=${BRANCH_SHA_TAG}" >> "$GITHUB_ENV"
+
+        NEXT_PUBLIC_APP_VERSION="${BRANCH_SHA_TAG}"
+        if [ "${{ inputs.use-tag-name-as-version }}" == "true" ] && [ "${{ github.ref_type }}" == "tag" ]; then
+          NEXT_PUBLIC_APP_VERSION="${{ github.ref_name }}"
+        fi
+        echo "NEXT_PUBLIC_APP_VERSION=${NEXT_PUBLIC_APP_VERSION}" >> "$GITHUB_ENV"
+
+        BUILD_JOB_NAME="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+        BUILD_JOB_URL="${BUILD_JOB_NAME}"
+        echo "BUILD_JOB_NAME=${BUILD_JOB_NAME}" >> "$GITHUB_ENV"
+        echo "BUILD_JOB_URL=${BUILD_JOB_URL}" >> "$GITHUB_ENV"
+
+        # Keep the same formatting as the existing workflows
+        BUILD_DATE_TIME=$(date +'%Y-%m-%d %H:%m:%S %Z')
+        echo "BUILD_DATE_TIME=${BUILD_DATE_TIME}" >> "$GITHUB_ENV"
+
+        JOB_TIMESTAMP=$(date +%s)
+        echo "JOB_TIMESTAMP=${JOB_TIMESTAMP}" >> "$GITHUB_ENV"
+
+        COMMITTER_NAME=$(git --no-pager show -s --format="%an")
+        echo "COMMITTER_NAME=${COMMITTER_NAME}" >> "$GITHUB_ENV"
+
+        COMMITTER_EMAIL=$(git --no-pager show -s --format="%ae")
+        echo "COMMITTER_EMAIL=${COMMITTER_EMAIL}" >> "$GITHUB_ENV"
+
+        # Outputs
+        echo "githubActionJobName=${BUILD_JOB_NAME}" >> "$GITHUB_OUTPUT"
+        echo "githubActionJobUrl=${BUILD_JOB_URL}" >> "$GITHUB_OUTPUT"
+        echo "githubActionRunId=${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+        echo "dockerContextPath=${DOCKER_CONTEXT_PATH}" >> "$GITHUB_OUTPUT"
+        echo "defaultDockerImageVersion=${DEFAULT_DOCKER_IMAGE_VERSION}" >> "$GITHUB_OUTPUT"
+        echo "defaultDockerImageBranchTag=${BRANCH_TAG}" >> "$GITHUB_OUTPUT"
+        echo "defaultDockerImageBranchTagForVersion=${BRANCH_TAG_FOR_VERSION}" >> "$GITHUB_OUTPUT"
+        echo "defaultDockerImageBranchShaTag=${BRANCH_SHA_TAG}" >> "$GITHUB_OUTPUT"
+        echo "gitShortSha=${GIT_SHORT_SHA}" >> "$GITHUB_OUTPUT"
+        echo "buildDateTime=${BUILD_DATE_TIME}" >> "$GITHUB_OUTPUT"
+        echo "jobStartTimestamp=${JOB_TIMESTAMP}" >> "$GITHUB_OUTPUT"
+        echo "committerName=${COMMITTER_NAME}" >> "$GITHUB_OUTPUT"
+        echo "committerEmail=${COMMITTER_EMAIL}" >> "$GITHUB_OUTPUT"
+        echo "githubOrg=${GITHUB_REPOSITORY_OWNER}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeployVersion=${NEXT_PUBLIC_APP_VERSION}" >> "$GITHUB_OUTPUT"
+
+        # GitOps values (may be empty if the workflow doesn't configure gitops)
+        echo "gitopsDeployEnv=${GITOPS_TARGET_ENV:-}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeployUrl=${GITOPS_TARGET_URL:-}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeploySegment=${GITOPS_TARGET_SEGMENT:-}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeployTargetRepo=${GITOPS_TARGET_REPO:-}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeployTargetRepoBranch=${GITOPS_TARGET_REPO_BRANCH:-}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeployTargetProvider=${GITOPS_TARGET_PROVIDER:-}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeployTargetRegion=${GITOPS_TARGET_REGION:-}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeployTargetType=${GITOPS_TARGET_TYPE:-}" >> "$GITHUB_OUTPUT"
+        echo "gitopsDeployTargetKey=${GITOPS_TARGET_KEY:-}" >> "$GITHUB_OUTPUT"
+        echo "githubDeployFile=${ACTION_FILE:-}" >> "$GITHUB_OUTPUT"

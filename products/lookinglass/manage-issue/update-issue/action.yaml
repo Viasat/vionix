@@ -19,7 +19,7 @@ runs:
   steps:
     - name: Add label for the user type
       if: inputs.repository-owner-type == 'user'
-      uses: octokit/request-action@v2.x
+      uses: octokit/request-action@v2.4.0
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       with:
@@ -28,7 +28,7 @@ runs:
 
     - name: Add label for the org type
       if: inputs.repository-owner-type == 'org'
-      uses: octokit/request-action@v2.x
+      uses: octokit/request-action@v2.4.0
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       with:
@@ -37,7 +37,7 @@ runs:
 
     - name: Add label for the verified action
       if: inputs.action-owner-verified == 'true'
-      uses: octokit/request-action@v2.x
+      uses: octokit/request-action@v2.4.0
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       with:
@@ -46,7 +46,7 @@ runs:
 
     - name: Add label for the unverified action
       if: inputs.action-owner-verified == 'false'
-      uses: octokit/request-action@v2.x
+      uses: octokit/request-action@v2.4.0
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       with:

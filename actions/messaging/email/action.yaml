@@ -1,0 +1,128 @@
+name: Send Email
+description: Sends an email via Viasat SMTP using nodemailer
+
+inputs:
+  email-from:
+    description: 'Email from to be sent'
+    required: false
+    default: noreply@example.com
+  email-list:
+    description: 'Comma-separated list of recipient email addresses'
+    required: true
+  email-header:
+    description: 'Email subject/header'
+    required: true
+  email-body:
+    description: 'Email body content'
+    required: true
+  email-format:
+    description: 'Email format: "html" or "text"'
+    required: false
+    default: 'text'
+
+outputs:
+  message-id:
+    description: 'SMTP-assigned message ID'
+    value: ${{ steps.send.outputs.message-id }}
+  accepted:
+    description: 'Comma-separated list of accepted recipient addresses'
+    value: ${{ steps.send.outputs.accepted }}
+  rejected:
+    description: 'Comma-separated list of rejected recipient addresses'
+    value: ${{ steps.send.outputs.rejected }}
+  pending:
+    description: 'Comma-separated list of pending/greylisted addresses'
+    value: ${{ steps.send.outputs.pending }}
+  response:
+    description: 'Raw SMTP response line (e.g. "250 OK")'
+    value: ${{ steps.send.outputs.response }}
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js 24
+      uses: actions/setup-node@v4
+      with:
+        node-version: 24
+
+    - name: Install nodemailer
+      shell: bash
+      run: npm install nodemailer
+
+    - name: Send Email
+      id: send
+      uses: actions/github-script@v7
+      env:
+        EMAIL_FROM: ${{ inputs.email-from }}
+        EMAIL_LIST: ${{ inputs.email-list }}
+        EMAIL_BODY: ${{ inputs.email-body }}
+        EMAIL_FORMAT: ${{ inputs.email-format }}
+        EMAIL_HEADER: ${{ inputs.email-header }}
+        NODE_EXTRA_CA_CERTS: ${{ github.action_path }}/viasat-sha2-root.pem
+      with:
+        script: |
+          const nodemailer = require('nodemailer');
+          const tls = require('tls');
+          const fs = require('fs');
+          const path = require('path');
+
+          const emailFrom   = process.env.EMAIL_FROM;
+          const emailList   = process.env.EMAIL_LIST;
+          const emailHeader = process.env.EMAIL_HEADER;
+          const emailBody   = process.env.EMAIL_BODY;
+          const emailFormat = process.env.EMAIL_FORMAT;
+
+          const cert = fs.readFileSync(process.env.NODE_EXTRA_CA_CERTS);
+
+          const transporter = nodemailer.createTransport({
+            host: '<smtp-host>',
+            port: 587,
+            secure: false,
+            tls: {
+              secureContext: tls.createSecureContext({ ca: cert }),
+            },
+          });
+
+          const mailOptions = {
+            from: emailFrom,
+            to: emailList,
+            subject: emailHeader,
+            ...(emailFormat === 'html'
+              ? { html: emailBody }
+              : { text: emailBody }),
+          };
+
+          try {
+            const info = await transporter.sendMail(mailOptions);
+
+            console.log('Email sent successfully!');
+            console.log(`Message ID:      ${info.messageId}`);
+            console.log(`Accepted:        ${info.accepted}`);
+            console.log(`Rejected:        ${info.rejected}`);
+            console.log(`Pending:         ${info.pending}`);
+            console.log(`Server response: ${info.response}`);
+
+            // Set step outputs via GITHUB_OUTPUT
+            const fs2 = require('fs');
+            const outputFile = process.env.GITHUB_OUTPUT;
+            fs2.appendFileSync(outputFile, `message-id=${info.messageId}\n`);
+            fs2.appendFileSync(outputFile, `accepted=${(info.accepted  || []).join(',')}\n`);
+            fs2.appendFileSync(outputFile, `rejected=${(info.rejected  || []).join(',')}\n`);
+            fs2.appendFileSync(outputFile, `pending=${( info.pending   || []).join(',')}\n`);
+            fs2.appendFileSync(outputFile, `response=${info.response}\n`);
+
+            if (info.rejected && info.rejected.length > 0) {
+              core.setFailed(`SMTP rejected recipients: ${info.rejected.join(', ')}`);
+            }
+
+          } catch (error) {
+            console.log('Email failed to send.');
+            console.log(`Error code:     ${error.code}`);
+            console.log(`Error command:  ${error.command}`);
+            console.log(`Response code:  ${error.responseCode}`);
+            console.log(`Response:       ${error.response}`);
+            core.setFailed(error.message);
+          }

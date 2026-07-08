@@ -2,7 +2,8 @@
 #### Author: Marcello DeSales (@mdesales)
 ####
 # Create a workflow that shows GHAS dependanbot dependencies reviews from OSS
-name: github-ghas-dependabot-reviews
+# Do not use the name object for reusable workflow
+# name: github-ghas-dependabot-reviews
 
 on:
   # Manual workflow execution
@@ -16,7 +17,7 @@ on:
         required: false
         type: string
         # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
-        default: vionix
+        default: dependabot
 
       ghas-dependabot-deny-licenses:
         description: "The List of licenses to deny"
@@ -135,7 +136,7 @@ jobs:
       pull-requests: write
     steps:
       - name: 'Checkout Repository'
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Validate the dependabot file at '${{ inputs.ghas-dependabot-config-path }}' 
         # v3.0.0 + tls fix https://github.com/marocchino/validate-dependabot/pull/791
@@ -147,7 +148,7 @@ jobs:
           failure_message: "🚫 GHAS dependabot config at '${{ inputs.ghas-dependabot-config-path }}' is not valid! Please check it"
 
       - name: Just add the message in the PR as comment
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@773744901bac0e8cbb5a0dc842800d45e9b2b405 # v2
         if: always()
         with:
           header: validate-dependabot
@@ -176,10 +177,10 @@ jobs:
         run: curl -ik https://api.deps.dev
 
       - name: 'Checkout Repository'
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Dependency Review
-        uses: actions/dependency-review-action@v4
+        uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
         with:
           fail-on-severity: ${{ inputs.ghas-dependabot-pr-fail-on-severity }}
           deny-licenses: ${{ inputs.ghas-dependabot-deny-licenses }}
@@ -250,16 +251,28 @@ jobs:
           githubToken: ${{ secrets.GITHUB_GITOPS_PAT }}
 
       - name: Add OpenSSF properties to summary
+        env:
+          DEPENDENCY_METADATA_JSON: ${{ toJSON(steps.openssf-dependency-metadata.outputs) }}
         run: |
-          echo "# 📄 OpenSSF Scorecard Metadata" >> $GITHUB_STEP_SUMMARY
-          echo "* Data to be processed" >> $GITHUB_STEP_SUMMARY
+          echo "# 📄 OpenSSF Scorecard Metadata" >> "$GITHUB_STEP_SUMMARY"
+          echo "* Data to be processed" >> "$GITHUB_STEP_SUMMARY"
 
-          # The output of the dependabotMetadata is string-formatted "{\"dependencyNames\":\"pytest-cov\",\"depe... format with jq below
-          echo '${{ toJSON(steps.openssf-dependency-metadata.outputs) }}' > payload.json
+          # Use a quoted heredoc so apostrophes in Docker Hub metadata,
+          # such as "repo's", do not break shell quoting.
+          cat > payload.json <<'JSON'
+          ${{ toJSON(steps.openssf-dependency-metadata.outputs) }}
+          JSON
 
-          echo '```json' >> $GITHUB_STEP_SUMMARY
-          jq -c '(.metadata, .licenses, .links, .registries) |= (try fromjson)' payload.json | jq >> $GITHUB_STEP_SUMMARY 
-          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "Wrote the payload.json using cat toJSON"
+
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          jq '
+            (.metadata, .licenses, .links, .attestations, .registries) |=
+              (if type == "string" then try fromjson catch . else . end)
+          ' payload.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Wrote the payload to summary"
 
       # https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions#labeling-a-pull-request
       - name: Add a label for all production dependencies along with update version type
@@ -314,7 +327,7 @@ jobs:
 
       - name: Synchronize on all workflows in the current PR
         if: ${{ inputs.ghas-dependabot-pr-wait-for-checks == 'true' }}
-        uses: <your-org>/wait-for-status-checks@main
+        uses: poseidon/wait-for-status-checks@main
         with:
           # The remote repo to verify the PR checks in the provided branch
           repository: ${{ github.repository }}
@@ -331,7 +344,7 @@ jobs:
           # Regex match GitHub checks that should be ignored
           #ignore_pattern:
           # GitHub checks that should be ignored (default ignores the current job)
-          #ignore: 
+          ignore: '✍️ ghas-dependencies-review / 📄 ghas-dependabot-auto-pr-review'
           # Regex match GitHub checks that should be watched
           match_pattern: ${{ inputs.ghas-dependabot-pr-checks-include }}
           # Comma-separated list of conclusion states that should be considered successful
@@ -342,7 +355,7 @@ jobs:
       - name: Find the failed PR check runs for the current PR
         id: failedJobs
         if: failure()
-        uses: actions/github-script@v6
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6.4.1
         env:
           JOB_NAMES: ${{ inputs.ghas-dependabot-pr-checks-include }}
         with:
@@ -449,7 +462,7 @@ jobs:
           cat failure.md >> $GITHUB_STEP_SUMMARY
 
       - name: Append the no-merge decision to PR
-        uses: marocchino/sticky-pull-request-comment@v2.9.1
+        uses: marocchino/sticky-pull-request-comment@52423e01640425a022ef5fd42c6fb5f633a02728 # v2.9.1
         if: failure()
         with:
           recreate: true

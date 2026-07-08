@@ -1,0 +1,83 @@
+name: generate
+description: Generate the env file for the github migration solution
+inputs:
+  gh-source-api-url:
+    description: The Github API of the source
+    required: true
+  gh-source-org:
+    description: The GitHub Source Organization
+    required: true
+  gh-source-repo:
+    description: The GitHub Source Repository
+    required: true
+  gh-source-pat:
+    description: The GitHub Source Personal Access Token
+    required: true
+  gh-target-org:
+    description: The GitHub Target Organization
+    required: true
+  gh-target-repo:
+    description: The GitHub Target Repository
+    required: true
+  gh-target-pat:
+    description: The target GitHub Personal Access Token
+    required: true
+  gh-target-visibility:
+    description: The GitHub Target repository Visibility 
+    required: false
+    default: private
+  migration-tool-log-level:
+    description: The log level for the migraiton tool
+    required: false
+    default: --verbose
+outputs:
+  env-file:
+    description: The full path where the migrate.env file is created
+    value: ${{ steps.envfile.outputs.migration-env-file }}
+runs:
+  using: composite
+  steps:
+    - name: Prepare file contents when the parameters are provided
+      shell: bash
+      id: envfile
+      run: |
+        cat <<EOF > migrate.env
+        GH_API_URL=${{ inputs.gh-source-api-url }}
+        GH_SOURCE_ORG=${{ inputs.gh-source-org }}
+        GH_SOURCE_REPO=${{ inputs.gh-source-repo }}
+        GH_SOURCE_PAT=${{ inputs.gh-source-pat }}
+        GH_TARGET_ORG=${{ inputs.gh-target-org }}
+        GH_TARGET_REPO=${{ inputs.gh-target-repo }}
+        GH_PAT=${{ inputs.gh-target-pat }}
+        GH_TARGET_VISIBILITY=${{ inputs.gh-target-visibility }}
+        LOG_LEVEL=${{ inputs.migration-tool-log-level }}
+        EOF
+        echo "migration-env-file=migrate.env" >> $GITHUB_OUTPUT
+
+    - name: Write Migration Summary
+      shell: bash
+      id: workflow_summary
+      run: |
+        {
+          echo "# 📥 Migration Source - Current Server"
+          echo "* GitHub Repo: ${{ github.server_url }}/${{ inputs.gh-source-org }}/${{ inputs.gh-source-repo }}"
+          echo "* Token User: _not displayed_"
+          echo "* Permissions: _not displayed_"
+          echo ""
+          echo "# 📤 Migration Destination - GitHub.com"
+          echo "* GitHub Repo: https://github.com/${{ inputs.gh-target-org }}/${{ inputs.gh-target-repo }}"
+          echo "* Token User: _not displayed_"
+          echo "* Permissions: _not displayed_"
+          echo "* Visibility: ${{ inputs.gh-target-visibility }}"
+          echo ""
+          echo "# :wrench: Migration Settings"
+          echo "* **Log Level**: ${{ inputs.log-level }}"
+          echo ""
+          echo "# :whale: Migration Summary"
+          echo "* **Migration Env**: migrate.env"
+
+        } >> $GITHUB_STEP_SUMMARY
+
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        cat migrate.env
+        echo '```' >> $GITHUB_STEP_SUMMARY

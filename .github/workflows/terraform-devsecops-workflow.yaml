@@ -1,17 +1,15 @@
 ####
 #### Author: Marcello DeSales (@mdesales)
 ####
-# Executes Terraform workflows using Viasat's Artifactory Repository for State/Cache 
-# https://www.freecodecamp.org/news/a-lightweight-tool-agnostic-ci-cd-flow-with-github-actions/
-# Base Workflow: https://<git-host>/S2E2/scanners_onboarding_framework/blob/feature//automated-deployments-with-containerized-terraform/.github/workflows/ops-deploy-lambdas.yaml
-
-name: terraform-devsecops-workflow
+# Executes Terraform workflows using Viasat's Artifactory Repository for State/Cache
+# Do not define the name to avoid a list of calls
+# name: terraform-devsecops-workflow
 
 # Avoid multiple CI jobs to execute for multiple commits in a given branch
 # section #6: Saving Computation Time by Stopping Obsolete Workflows
-concurrency:
-  group: terraform-cd-devsecops-${{ github.ref }}-1
-  cancel-in-progress: true
+#concurrency:
+#  group: terraform-cd-devsecops-${{ github.ref }}-1
+#  cancel-in-progress: true
 
 on:
   # Manual workflow execution
@@ -25,7 +23,7 @@ on:
         required: false
         type: string
         # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
-        default: devsecops
+        default: vionix
 
       ghasEnabled:
         description: "Status of the GHAS onboarding"
@@ -93,7 +91,7 @@ jobs:
       # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
       # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
       - name: Checkout Current Repository
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       # https://github.com/docker/build-push-action/issues/225#issuecomment-727639184
       - name: Decode the config stream
@@ -140,7 +138,7 @@ jobs:
       # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
       # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
       - name: Checkout Current Repository
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Execute the security linter tfsec
         if: ${{ matrix.checkType == 'tfsec' }}
@@ -157,7 +155,7 @@ jobs:
       # Add the tfsec comments to the PR
       - name: Add tfsec comments to PR
         if: ${{ matrix.checkType == 'tfsec' }}
-        uses: aquasecurity/tfsec-pr-commenter-action@v1.3.1
+        uses: aquasecurity/tfsec-pr-commenter-action@7a44c5dcde5dfab737363e391800629e27b6376b # v1.3.1
         with:
         # tfsec_args: --soft-fail
           soft_fail_commenter: true
@@ -166,7 +164,7 @@ jobs:
 
       - name: Upload SARIF file for tfsec
         if: ${{ matrix.checkType == 'tfsec' }}
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@820e3160e279568db735cee8ed8f8e77a6da7818 # v3.32.6
         with:
           # Path to SARIF file relative to the root of the repository
           sarif_file: terraform-check.sarif.json
@@ -177,7 +175,7 @@ jobs:
       - name: Run Terrascan
         if: ${{ matrix.checkType == 'terrascan' }}
         id: terrascan
-        uses: Viasat/tenable-terrascan-action@v1.5.0
+        uses: tenable/terrascan-action@dd7e921056c6f25b25bff3cf791e063ed7fc3a78 # v1.5.0
         # https://github.com/tenable/terrascan-action/blob/main/README.md
         with:
           iac_type: 'terraform'
@@ -198,7 +196,7 @@ jobs:
 
       - name: Upload SARIF file for terrascan
         if: ${{ matrix.checkType == 'terrascan' }}
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@820e3160e279568db735cee8ed8f8e77a6da7818 # v3.32.6
         with:
           # Path to SARIF file relative to the root of the repository
           sarif_file: terrascan.sarif
@@ -223,7 +221,7 @@ jobs:
       # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
       # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
       - name: Fetch all commits from the repo
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Decode the config stream
         uses: Viasat/vionix/actions/build/config-stream-decoder@main
@@ -244,7 +242,7 @@ jobs:
 
       - name: Install j2md - Plan to md
         if: always() && github.ref != 'refs/heads/main' && (steps.plan.outcome == 'success' || steps.plan.outcome == 'failure')
-        uses: Viasat/reproio-terraform-j2md-action@v0.0.9
+        uses: reproio/terraform-j2md@92a5431c6a32baf8321bc57c9408f3972b161a77 # v0.0.9
         with:
           version: v0.0.9
 
@@ -260,7 +258,7 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
 
       - name: Add plan to PR Comment
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@773744901bac0e8cbb5a0dc842800d45e9b2b405 # v2
         if: github.event_name == 'pull_request'
         with:
           recreate: true
@@ -288,7 +286,7 @@ jobs:
       # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
       # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
       - name: Fetch top commit from the repo
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       # https://github.com/docker/build-push-action/issues/225#issuecomment-727639184
       - name: Decode the config stream

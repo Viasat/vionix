@@ -9,24 +9,59 @@ runs:
       id: issue-form
       uses: zentered/issue-forms-body-parser-action@v1.4.5
 
-    - name: Dum current form for review
-      shell: bash
-      run: |
-        echo "# 📋 Current Form" >> $GITHUB_STEP_SUMMARY 
-        echo '```json' >> $GITHUB_STEP_SUMMARY
-        echo '${{ steps.issue-form.outputs.data }}' | jq >> $GITHUB_STEP_SUMMARY
-        echo '```' >> $GITHUB_STEP_SUMMARY
+    - name: Write current form to summary
+      uses: actions/github-script@v8
+      env:
+        # IMPORTANT: set this to the parser output you actually have
+        FORM_JSON: ${{ steps.form.outputs.data }} # or .outputs.payload / .outputs.parsed etc.
+      with:
+        script: |
+          const raw = process.env.FORM_JSON || "";
+          if (!raw.trim()) {
+            core.warning("FORM_JSON is empty. Check the issue-forms-body-parser output name.");
+            return;
+          }
+    
+          // Defensive cleanup: strip BOM + CR that can break parsers in some contexts
+          const cleaned = raw.replace(/^\uFEFF/, "").replace(/\r/g, "");
+    
+          let obj;
+          try {
+            obj = JSON.parse(cleaned);
+          } catch (e) {
+            core.setFailed(`Failed to JSON.parse FORM_JSON: ${e.message}`);
+            // Emit a small snippet for debugging without flooding logs
+            core.info(`FORM_JSON (first 300 chars): ${cleaned.slice(0, 300)}`);
+            return;
+          }
+    
+          const pretty = JSON.stringify(obj, null, 2);
+    
+          // Use the official summary API (no jq, no echo, no unicode weirdness)
+          core.summary
+            .addHeading("📋 Current Form", 1)
+            .addCodeBlock(pretty, "json");
+    
+          await core.summary.write();
 
     - name: Dump current event for review
-      shell: bash
-      run: |
-        echo "# 📜 Current Issue #${{ github.event.issue.number }}" >> $GITHUB_STEP_SUMMARY 
-        echo "<details><summary>Details about github.event.issue</summary>" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "* Current instance of the issue" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo '```json' >> $GITHUB_STEP_SUMMARY
-        echo '${{ toJSON(github.event.issue) }}' | jq >> $GITHUB_STEP_SUMMARY
-        echo '```' >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "</details>" >> $GITHUB_STEP_SUMMARY
+      uses: actions/github-script@v8
+      with:
+        script: |
+          const issue = context.payload.issue;
+          if (!issue) {
+            core.warning("context.payload.issue is undefined (this workflow may not be running on an issue event).");
+            return;
+          }
+    
+          const issueNumber = issue.number ?? context.issue.number ?? "unknown";
+          const pretty = JSON.stringify(issue, null, 2);
+    
+          core.summary
+            .addHeading(`📜 Current Issue #${issueNumber}`, 1)
+            .addRaw(`<details><summary>Details about github.event.issue</summary>\n\n`, true)
+            .addRaw(`* Current instance of the issue\n\n`, true)
+            .addCodeBlock(pretty, "json")
+            .addRaw(`\n</details>\n`, true);
+    
+          await core.summary.write();

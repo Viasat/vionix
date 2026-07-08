@@ -1,0 +1,193 @@
+name: "Blackduck Docker Image Scanner for any language"
+description: "GitHub Action to Run Blackduck detect docker image scanner"
+author: "vionix"
+branding:
+  icon: "anchor"
+  color: "blue"
+
+inputs:
+  blackduck-host:
+    description: "The blackduck host to be used"
+    required: true
+    default: "https://blackduck.<infosec-host>"
+
+  blackduck-token:
+    description: "The blackduck stoken to authenticate with blackduck host"
+    required: true
+
+  blackduck-project-name:
+    description: "The project name in blackduck"
+    required: true
+
+  blackduck-project-version:
+    description: "The project version to be recorded in blackduck."
+    required: true
+    
+  blackduck-detect-version-phase:
+    description: "Sets the version phase as one of ARCHIVED, DEPRECATED, DEVELOPMENT, PLANNING, PRERELEASE, RELEASED"
+    required: true
+    default: DEVELOPMENT
+
+  blackduck-detect-image:
+    description: "The docker image for the blackduck scanner. Refer to https://github.com/Viasat/vionix/blob/main/actions/docker/blackduck-scan for releases."
+    required: true
+    default: "<docker-registry>/devsecops/client/runtime/blackduck:7-python-3.9-af7574a0e8d0b92407ffc8cda2a0eb6c450e7bf0"
+
+  blackduck-detect-loglevel:
+    description: "The log level of the blackduck detect scanner."
+    required: true
+    default: TRACE
+  
+  blackduck-detect-language-params:
+    description: "Additional params related to the programming language"
+    required: true
+  
+  blackduck-offline-mode:
+    description: "The mode where the client doesn not push scan results to Blackduck and helps during development"
+    required: false
+    default: false
+    
+  vionix-platform-continue-on-error:
+    description: "The mode where the client doesn not push scan results to Blackduck and helps during development"
+    required: false
+    default: false
+
+outputs:
+  resultsUrl:
+    description: "Scan result metadata"
+
+  individualPhasesStatus:
+    description: "The list of each component from Blackduck that executed "
+
+  overallStatus:
+    description: "Scan ultimate result of the can, with SUCCESS"
+  
+  executionOk:
+    description: "If there were no failures during the execution"
+
+runs:
+  # https://docs.github.com/en/actions/creating-actions/creating-a-composite-action
+  using: composite
+  steps:
+    - name: Set environment variables
+      shell: bash
+      run: |
+        REMOVE="https://"
+        GITHUB_DOMAIN=${GITHUB_SERVER_URL/$REMOVE/}
+        echo "GITHUB_DOMAIN=${GITHUB_DOMAIN}" >> $GITHUB_ENV
+        echo "GITHUB_DOMAIN_REPO=${GITHUB_DOMAIN}/${GITHUB_REPOSITORY}" >> $GITHUB_ENV
+    # Checkout visibility from action https://github.com/actions/runner/issues/1300#issuecomment-990373768
+    # Isolated actions doesn't have access to the cloned repo from workflows... it needs to clone them for now
+    # Fixed on GHES 3.5 from June 6, 2022 https://github.com/github/roadmap/issues/74#issuecomment-1147906530
+    - name: Checkout Current Repository
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 0
+
+    - name: Verifying if files were cloned properly in action
+      shell: bash
+      run: |
+        echo 'Workspace=${GITHUB_WORKSPACE}'
+        ls -la ${GITHUB_WORKSPACE}
+    - name: Create docker-compose for blackduck detect
+      # Avoid "Required property is missing: shell"
+      # https://stackoverflow.com/questions/71041836/github-actions-required-property-is-missing-shell/71042698#71042698
+      shell: bash
+      continue-on-error: true
+      run: |
+        echo "Current contents of dir ${PWD}"
+        ls -la ${PWD}
+        chmod 777 -R ${PWD}
+        ls -la ${PWD}
+        
+        LANG_PARAMS=$(echo "${{ inputs.blackduck-detect-language-params }}" | tr '\n' ' ')
+        echo "Executing command docker run --rm -u root --name devsecops-client-blackduck-detect-sast -w /vionix/workspace/${GITHUB_DOMAIN_REPO} -v ${PWD}:/vionix/workspace/${GITHUB_DOMAIN_REPO} -v ${PWD}/build/reports:/output -v ${PWD}/build/pip-cache:/root/.local -e PIPENV_SYNC_CMD="pipenv sync -v" -e SECENG_DEVSECOPS_CLIENT_BLACKDUCK_PROJECT_PATH=/vionix/workspace/${GITHUB_DOMAIN_REPO} -e SECENG_DEVSECOPS_CLIENT_BLACKDUCK_DEBUG_PYTHON=true ${{inputs.blackduck-detect-image}} -de --blackduck.url=${{ inputs.blackduck-host }} --detect.project.description='PR with Branch ${GITHUB_HEAD_REF} to ${GITHUB_BASE_REF} in desc' --detect.project.version.notes='PR with Branch ${GITHUB_HEAD_REF} to ${GITHUB_BASE_REF} in notes' --blackduck.api.token=${{ inputs.blackduck-token }} --detect.project.name=${{ inputs.blackduck-project-name }} --detect.project.version.name=${{ inputs.blackduck-project-version }} --logging.level.com.synopsys.integration=${{ inputs.blackduck-detect-loglevel }} --detect.source.path=/vionix/workspace/${GITHUB_DOMAIN_REPO}"
+        docker run --rm --name devsecops-client-blackduck-detect-sast -e GITHUB_DOMAIN_REPO=${GITHUB_DOMAIN_REPO} \
+                   -w /vionix/workspace/${GITHUB_DOMAIN_REPO} -v ${PWD}:/vionix/workspace/${GITHUB_DOMAIN_REPO} \
+                   -v ${PWD}/build/reports:/output -v ${PWD}/build/pip-cache:/root/.local \
+                   -e PIPENV_SYNC_CMD="pipenv sync -v" \
+                   -e SECENG_DEVSECOPS_CLIENT_BLACKDUCK_PROJECT_PATH=/vionix/workspace/${GITHUB_DOMAIN_REPO} \
+                   -e SECENG_DEVSECOPS_CLIENT_BLACKDUCK_DEBUG_PYTHON=true ${{inputs.blackduck-detect-image}} \
+                             -de \
+                             --blackduck.url=${{ inputs.blackduck-host }} \
+                             --blackduck.api.token=${{ inputs.blackduck-token }} \
+                             --detect.project.name=${{ inputs.blackduck-project-name }} \
+                             --detect.source.path=/vionix/workspace/${GITHUB_DOMAIN_REPO} \
+                             --detect.project.version.name=${{ inputs.blackduck-project-version }} \
+                             --detect.project.version.phase=${{ inputs.blackduck-detect-version-phase }} \
+                             --logging.level.com.synopsys.integration=${{ inputs.blackduck-detect-loglevel }} \
+                             --blackduck.offline.mode=${{ inputs.blackduck-offline-mode }} \
+                             ${LANG_PARAMS}
+    - name: Parsing through the execution logs
+      # Avoid "Required property is missing: shell"
+      # https://stackoverflow.com/questions/71041836/github-actions-required-property-is-missing-shell/71042698#71042698
+      shell: bash
+      id: scan-results
+      run: |
+        echo "Looking for the status.json file produced by blackduck scan"
+        REPORT_STATUS_FILE=$(find ${PWD}/build -name status.json)
+        if [ "${REPORT_STATUS_FILE}" != "" ]; then
+          echo "Found reports file at ${REPORT_STATUS_FILE}"
+          echo "::notice title=Blackduck Results file found::The status log found at '${REPORT_STATUS_FILE}'"
+        else
+          echo "Couldn't find the report file status.json at build/report"
+          echo "::error title=Blackduck status log::Can't find logs... make sure the output directory is set in the base docker image..."
+          echo "Listing all files under build..."
+          ls -laR build
+          exit 1
+        fi
+        echo "Processing the status logs file from blackduck at ${REPORT_STATUS_FILE}"
+        ls -la ${REPORT_STATUS_FILE}
+        echo "Here's the results file: ${REPORT_STATUS_FILE}"
+        cat ${REPORT_STATUS_FILE} | jq
+        echo "Looking for status information..."
+        RESULTS_URL=$(cat ${REPORT_STATUS_FILE} | jq -r '.results[0].location')
+        echo "RESULTS_URL=${RESULTS_URL}"
+        OVERALL_RESULT=$(cat ${REPORT_STATUS_FILE} | jq -r '.overallStatus[0].key')
+        echo "OVERALL_RESULT=${OVERALL_RESULT}"
+        STATUS_DETAILS_JSON_OBJECT=$(cat ${REPORT_STATUS_FILE} | jq -c '.status')
+        echo "STATUS_DETAILS_JSON_OBJECT=${STATUS_DETAILS_JSON_OBJECT}"
+        OVERALL_EXECUTION=false
+        if [ "${OVERALL_RESULT}" == "SUCCESS" ];then
+          OVERALL_EXECUTION=true
+          echo "Execution status changed since it's a success!"
+        fi
+        echo "OVERALL_EXECUTION=${OVERALL_EXECUTION}"
+        echo "resultsUrl=${RESULTS_URL}" >> $GITHUB_OUTPUT
+        echo "overallStatus=${OVERALL_RESULT}" >> $GITHUB_OUTPUT
+        echo "individualPhasesStatus=${STATUS_DETAILS_JSON_OBJECT}" >> $GITHUB_OUTPUT
+        echo "executionOk=${OVERALL_EXECUTION}" >> $GITHUB_OUTPUT
+    - name: Output results report to destinations
+      # Avoid "Required property is missing: shell"
+      # https://stackoverflow.com/questions/71041836/github-actions-required-property-is-missing-shell/71042698#71042698
+      shell: bash
+      run: |
+        echo "# :duck: Blackduck SCA Scan results" >> output.md
+        echo "Individual results: ${{ steps.scan-results.outputs.individualPhasesStatus }}"
+        echo '${{ steps.scan-results.outputs.individualPhasesStatus }}' | jq
+        echo "Appending results to output report"
+        echo '${{ steps.scan-results.outputs.individualPhasesStatus }}' | jq -r '.[] | [.key, .status] | @csv' | sed 's/"//g' | \
+        while IFS=$',' read -r key result; do echo "* Scan of **${key}** is **${result}**" >> output.md; done
+        if [ -n "${{ steps.scan-results.outputs.resultsUrl }}" ]; then
+          echo "* **BlackDuck Scan Results**: ${{ steps.scan-results.outputs.resultsUrl }}" >> output.md
+          echo "* **Overall Scan Result**: ${{ steps.scan-results.outputs.overallStatus }}" >> output.md
+          echo "::notice title=Blackduck Results::Scan succeeded! See results at ${{ steps.scan-results.outputs.resultsUrl }}"
+        fi
+        if [ "${{ steps.scan-results.outputs.executionOk }}" != "true" ]; then
+          echo "::error title=Blackduck Results::Scan failed! Please review the logs for details..."
+          echo "* Status: Scan failed! Please review the logs for details..." >> output.md
+          
+          if [ "${{ inputs.vionix-platform-continue-on-error }}" == "false" ]; then
+            echo "* Status: Scan worked, but there are errors to be reviewed..." >> output.md
+            exit 1
+          fi
+        fi
+        
+        cat output.md >> $GITHUB_STEP_SUMMARY
+    - name: Add scan results to PR Comments
+      uses: marocchino/sticky-pull-request-comment@v2
+      if: github.event_name == 'pull_request'
+      with:
+        header: docker-image-blackduc-scan-result
+        recreate: true
+        path: output.md

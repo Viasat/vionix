@@ -1,0 +1,357 @@
+name: lint-gha-sha-version
+description: "Downloads and runs the gha-fix CLI to pin GitHub Actions in workflow files to commit SHAs. Supports GitHub Enterprise via api-server + enterprise token."
+author: "Finatext"
+
+inputs:
+  cli_version:
+    description: "gha-fix CLI version to download. Use 'latest' (default) or a tag like 'v1.2.3'."
+    required: false
+    default: "latest"
+  files:
+    description: |
+      Workflow files to process (positional args to `gha-fix pin`). If empty, gha-fix scans for all workflow files.
+      Accepts newline-delimited list OR comma-separated list.
+    required: false
+    default: ""
+  api_server:
+    description: "Full GitHub API base URL (e.g., https://github.enterprise.company.com/api/v3). When specified, you must provide github_enterprise_token."
+    required: false
+    default: ""
+  github_enterprise_token:
+    description: "GitHub Enterprise token for accessing the configured api_server. Prefer using secrets."
+    required: false
+    default: ""
+  github_token:
+    description: "GitHub token for accessing GitHub.com API. Prefer using secrets (usually secrets.GITHUB_TOKEN or a PAT)."
+    required: false
+    default: ""
+  ignore_owners:
+    description: "Owners to ignore. Newline-delimited or comma-separated."
+    required: false
+    default: ""
+  ignore_repos:
+    description: "Repositories to ignore in format owner/repo. Newline-delimited or comma-separated."
+    required: false
+    default: ""
+  strict_pinning_202508:
+    description: "Enable strict SHA pinning for composite actions (GitHub's SHA pinning enforcement policy)."
+    required: false
+    default: "false"
+  config:
+    description: "Config file path (-c/--config). Default is ./gha-fix.yaml"
+    required: false
+    default: "./gha-fix.yaml"
+  ignore_dirs:
+    description: "Directory names to ignore while searching for workflow files. Newline-delimited or comma-separated."
+    required: false
+    default: ""
+  log_level:
+    description: "Set log level (debug, info, warn, error). Default is debug for this action."
+    required: false
+    default: "debug"
+  diff_file:
+    description: "Path where the action should write the git diff after running. Relative to GITHUB_WORKSPACE."
+    required: false
+    default: "gha-fix.diff"
+
+outputs:
+  outputs_executed_count:
+    description: "Number of changes executed (parsed from `changed=<n>` in gha-fix logs)."
+    value: ${{ steps.run.outputs.outputs_executed_count }}
+  updated_files:
+    description: "Newline-delimited list of updated files parsed from gha-fix logs."
+    value: ${{ steps.run.outputs.updated_files }}
+  err_lines:
+    description: "Newline-delimited list of ERR log lines (if any)."
+    value: ${{ steps.run.outputs.err_lines }}
+  failed:
+    description: "true if gha-fix exited non-zero OR ERR lines were detected; otherwise false."
+    value: ${{ steps.run.outputs.failed }}
+  log_file:
+    description: "Path to the captured log file."
+    value: ${{ steps.run.outputs.log_file }}
+  diff_file:
+    description: "Path to the diff file written to disk."
+    value: ${{ steps.run.outputs.diff_file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve and download gha-fix
+      id: setup
+      uses: actions/github-script@v8
+      env:
+        CLI_VERSION: ${{ inputs.cli_version }}
+        API_SERVER: ${{ inputs.api_server }}
+        GH_TOKEN: ${{ inputs.github_token }}
+        GH_ENTERPRISE_TOKEN: ${{ inputs.github_enterprise_token }}
+      with:
+        github-token: ${{ github.token }}
+        script: |
+          const core = require('@actions/core');
+          const github = require('@actions/github');
+          const fs = require('fs');
+          const os = require('os');
+          const path = require('path');
+          const { execFileSync } = require('child_process');
+
+          const repoOwner = 'Finatext';
+          const repoName  = 'gha-fix';
+          const version   = (process.env.CLI_VERSION || 'latest').trim();
+          const apiBase   = (process.env.API_SERVER || '').trim() || 'https://api.github.com';
+
+          const platform = process.platform; // linux|darwin|win32
+          const archRaw  = process.arch;     // x64|arm64|...
+          if (!['linux','darwin'].includes(platform)) {
+            core.setFailed(`Unsupported runner platform: ${platform}`);
+            return;
+          }
+          if (!['x64','arm64'].includes(archRaw)) {
+            core.setFailed(`Unsupported runner arch: ${archRaw}`);
+            return;
+          }
+          const arch = archRaw === 'x64' ? 'amd64' : 'arm64';
+          const osName = platform;
+
+          // Pick token
+          const token = (process.env.GH_ENTERPRISE_TOKEN || process.env.GH_TOKEN || '').trim();
+          if (!token) {
+            core.setFailed('Missing token: provide github_token or github_enterprise_token.');
+            return;
+          }
+          const octokit = github.getOctokit(token, { baseUrl: apiBase });
+
+          core.info(`Resolving release for version=${version} os=${osName} arch=${arch}`);
+          let release;
+          if (version === 'latest' || version === '') {
+            release = await octokit.rest.repos.getLatestRelease({ owner: repoOwner, repo: repoName });
+          } else {
+            release = await octokit.rest.repos.getReleaseByTag({ owner: repoOwner, repo: repoName, tag: version });
+          }
+
+          const assets = release.data.assets || [];
+          if (!assets.length) {
+            core.setFailed(`No assets found in release ${release.data.html_url}`);
+            return;
+          }
+
+          const candidates = assets.map(a => {
+            const hay = (a.name + ' ' + a.browser_download_url).toLowerCase();
+            let score = 0;
+            if (hay.includes(osName)) score += 5;
+            if (hay.includes(arch)) score += 5;
+            if (hay.includes('gha-fix')) score += 3;
+            if (hay.endsWith('.tar.gz') || hay.includes('.tar.gz') || hay.includes('.tgz')) score += 3;
+            if (hay.endsWith('.zip') || hay.includes('.zip')) score += 1;
+            return { name: a.name, url: a.browser_download_url, score };
+          }).filter(c => c.url);
+
+          candidates.sort((a,b) => b.score - a.score);
+          const best = candidates[0];
+          core.info(`Selected asset: ${best.name} (${best.url}) score=${best.score}`);
+          if (best.score < 8) {
+            core.warning('Low confidence selecting asset; verify release asset naming.');
+          }
+
+          const installDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gha-fix-'));
+          const downloadPath = path.join(installDir, best.name || 'gha-fix-asset');
+
+          // Download with fetch (Node 20 has global fetch)
+          const res = await fetch(best.url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/octet-stream' } });
+          if (!res.ok) {
+            core.setFailed(`Failed to download asset: ${res.status} ${res.statusText}`);
+            return;
+          }
+          const buf = Buffer.from(await res.arrayBuffer());
+          fs.writeFileSync(downloadPath, buf);
+
+          let binPath = path.join(installDir, 'gha-fix');
+          const lower = (best.name || best.url).toLowerCase();
+
+          if (lower.endsWith('.tar.gz') || lower.includes('.tar.gz') || lower.endsWith('.tgz') || lower.includes('.tgz')) {
+            execFileSync('tar', ['-xzf', downloadPath, '-C', installDir], { stdio: 'inherit' });
+          } else if (lower.endsWith('.zip') || lower.includes('.zip')) {
+            execFileSync('unzip', ['-q', downloadPath, '-d', installDir], { stdio: 'inherit' });
+          } else {
+            fs.copyFileSync(downloadPath, binPath);
+          }
+
+          if (!fs.existsSync(binPath)) {
+            const walk = dir => {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const p = path.join(dir, ent.name);
+                if (ent.isDirectory()) {
+                  const f = walk(p);
+                  if (f) return f;
+                } else if (ent.isFile() && ent.name === 'gha-fix') {
+                  return p;
+                }
+              }
+              return null;
+            };
+            const found = walk(installDir);
+            if (!found) {
+              core.setFailed(`Could not find gha-fix binary under ${installDir} after extraction.`);
+              return;
+            }
+            binPath = found;
+          }
+
+          fs.chmodSync(binPath, 0o755);
+          core.setOutput('bin_path', binPath);
+          core.setOutput('install_dir', installDir);
+          core.info(`gha-fix installed at: ${binPath}`);
+
+    - name: Run gha-fix pin
+      id: run
+      uses: actions/github-script@v8
+      env:
+        GHAFIX_BIN: ${{ steps.setup.outputs.bin_path }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_IGNORE_OWNERS: ${{ inputs.ignore_owners }}
+        INPUT_IGNORE_REPOS: ${{ inputs.ignore_repos }}
+        INPUT_IGNORE_DIRS: ${{ inputs.ignore_dirs }}
+        INPUT_API_SERVER: ${{ inputs.api_server }}
+        INPUT_LOG_LEVEL: ${{ inputs.log_level }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_STRICT_PINNING: ${{ inputs.strict_pinning_202508 }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github_token }}
+        INPUT_GITHUB_ENTERPRISE_TOKEN: ${{ inputs.github_enterprise_token }}
+        DIFF_FILE: ${{ inputs.diff_file }}
+      with:
+        github-token: ${{ github.token }}
+        script: |
+          const core = require('@actions/core');
+          const fs = require('fs');
+          const path = require('path');
+          const { spawnSync } = require('child_process');
+
+          const mask = v => { if (v && v.trim()) core.setSecret(v); };
+          mask(process.env.INPUT_GITHUB_TOKEN);
+          mask(process.env.INPUT_GITHUB_ENTERPRISE_TOKEN);
+
+          const normalizeList = raw => {
+            if (!raw) return [];
+            return raw
+              .split('\n')
+              .flatMap(line => line.split(','))
+              .map(s => s.trim())
+              .filter(Boolean);
+          };
+
+          const ghaFixBin = process.env.GHAFIX_BIN;
+          if (!ghaFixBin) {
+            core.setFailed('GHAFIX_BIN was not set (setup step did not provide bin_path).');
+            return;
+          }
+
+          const files = normalizeList(process.env.INPUT_FILES);
+          const ignoreOwners = normalizeList(process.env.INPUT_IGNORE_OWNERS);
+          const ignoreRepos  = normalizeList(process.env.INPUT_IGNORE_REPOS);
+          const ignoreDirs   = normalizeList(process.env.INPUT_IGNORE_DIRS);
+
+          const apiServer = (process.env.INPUT_API_SERVER || '').trim();
+          const logLevel = (process.env.INPUT_LOG_LEVEL || 'debug').trim();
+          const config = (process.env.INPUT_CONFIG || './gha-fix.yaml').trim();
+          const strictPinning = (process.env.INPUT_STRICT_PINNING || 'false').trim();
+
+          const childEnv = { ...process.env };
+          if (process.env.INPUT_GITHUB_TOKEN) childEnv.GITHUB_TOKEN = process.env.INPUT_GITHUB_TOKEN;
+          if (process.env.INPUT_GITHUB_ENTERPRISE_TOKEN) childEnv.GITHUB_ENTERPRISE_TOKEN = process.env.INPUT_GITHUB_ENTERPRISE_TOKEN;
+
+          const args = ['pin'];
+          if (config) args.push('--config', config);
+          if (logLevel) args.push('--log-level', logLevel);
+          for (const d of ignoreDirs) args.push('--ignore-dirs', d);
+          if (apiServer) args.push('--api-server', apiServer);
+          for (const o of ignoreOwners) args.push('--ignore-owners', o);
+          for (const r of ignoreRepos) args.push('--ignore-repos', r);
+          if (strictPinning === 'true' || strictPinning === '1') args.push('--strict-pinning-202508');
+          args.push(...files);
+
+          const runnerTemp = process.env.RUNNER_TEMP || process.cwd();
+          const logFile = path.join(runnerTemp, 'gha-fix.pin.log');
+
+          core.info(`Running gha-fix pin (log-level=${logLevel}). Logs: ${logFile}`);
+          const res = spawnSync(ghaFixBin, args, {
+            env: childEnv,
+            encoding: 'utf8',
+            maxBuffer: 50 * 1024 * 1024,
+          });
+
+          const output = (res.stdout || '') + (res.stderr || '');
+          fs.writeFileSync(logFile, output, 'utf8');
+          process.stdout.write(output);
+
+          const updatedFilesSet = new Set();
+          const errLines = [];
+          let outputsExecutedCount = '0';
+
+          const lines = output.split(/\r?\n/);
+          for (const line of lines) {
+            if (line.includes(' INF file updated ') && line.includes(' path=')) {
+              const m = line.match(/ path=(.+)$/);
+              if (m && m[1]) updatedFilesSet.add(m[1].trim());
+            }
+            if (line.includes(' ERR ')) {
+              errLines.push(line);
+            }
+            if (line.includes(' INF successfully pinned ') && line.includes(' changed=')) {
+              const m = line.match(/ changed=([0-9]+)/);
+              if (m && m[1]) outputsExecutedCount = m[1];
+            }
+          }
+
+          const updatedFiles = Array.from(updatedFilesSet).sort();
+
+          const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+          const diffRel = process.env.DIFF_FILE || 'gha-fix.diff';
+          const diffPath = path.isAbsolute(diffRel) ? diffRel : path.join(workspace, diffRel);
+          fs.mkdirSync(path.dirname(diffPath), { recursive: true });
+
+          const diff = spawnSync('git', ['diff', '--patch', '--no-color'], {
+            cwd: workspace,
+            encoding: 'utf8',
+            maxBuffer: 50 * 1024 * 1024,
+          });
+          fs.writeFileSync(diffPath, diff.stdout || '', 'utf8');
+
+          const exitCode = typeof res.status === 'number' ? res.status : 1;
+          const failed = (exitCode !== 0) || errLines.length > 0;
+
+          core.setOutput('log_file', logFile);
+          core.setOutput('diff_file', diffPath);
+          core.setOutput('outputs_executed_count', String(outputsExecutedCount));
+          core.setOutput('updated_files', updatedFiles.join('\n'));
+          core.setOutput('err_lines', errLines.join('\n'));
+          core.setOutput('failed', failed ? 'true' : 'false');
+
+          const summary = core.summary;
+          await summary.addHeading('gha-fix pin summary', 2);
+          await summary.addRaw(`\n**Exit code:** \`${exitCode}\`\n\n`);
+          await summary.addRaw(`**Failed (computed):** \`${failed}\`\n\n`);
+          await summary.addRaw(`**Changed count:** \`${outputsExecutedCount}\`\n\n`);
+          await summary.addRaw(`**Log file:** \`${logFile}\`\n\n`);
+          await summary.addRaw(`**Diff file:** \`${diffPath}\`\n\n`);
+
+          await summary.addHeading('Updated files', 3);
+          if (updatedFiles.length) {
+            await summary.addCodeBlock(updatedFiles.join('\n'), 'text');
+          } else {
+            await summary.addRaw('\n_None detected from logs._\n');
+          }
+
+          await summary.addHeading('ERR lines', 3);
+          if (errLines.length) {
+            await summary.addCodeBlock(errLines.join('\n'), 'text');
+          } else {
+            await summary.addRaw('\n_None._\n');
+          }
+
+          await summary.addHeading('Last 200 log lines', 3);
+          await summary.addCodeBlock(lines.slice(-200).join('\n'), 'text');
+          await summary.write();
+
+          if (exitCode !== 0) {
+            core.setFailed(`gha-fix exited with code ${exitCode}. See log_file output and job summary.`);
+          }

@@ -68,56 +68,148 @@ runs:
 
     - name: Parse the new mirror record for the given Upstream URL ${{ inputs.upstream-url }}
       id: record
-      shell: bash
-      env: 
+      uses: actions/github-script@v8
+      env:
         RECORDS_FILE: ${{ github.sha }}/${{ inputs.record-file-name }}
-      run: |
-        EXISTING_RECORD_JSON=$(yq -o json '.mirrors[] | select(.upstream == "${{ inputs.upstream-url }}")' ${RECORDS_FILE} | jq -c)
-        if [ -z "${EXISTING_RECORD_JSON}" ]; then
-          echo "There's no record by nane '${MIRROR_NAME}'"
-          exit 1
-        fi
+        UPSTREAM_URL: ${{ inputs.upstream-url }}
+      with:
+        script: |
+          const { execFileSync } = require('child_process');
+    
+          function execYq(args, opts = {}) {
+            try {
+              return execFileSync('yq', args, { encoding: 'utf8', ...opts });
+            } catch (e) {
+              const stderr = e?.stderr ? String(e.stderr) : '';
+              const stdout = e?.stdout ? String(e.stdout) : '';
+              throw new Error(
+                [
+                  `yq failed: yq ${args.map(a => JSON.stringify(a)).join(' ')}`,
+                  stderr && `stderr:\n${stderr}`,
+                  stdout && `stdout:\n${stdout}`,
+                ].filter(Boolean).join('\n')
+              );
+            }
+          }
+    
+          const recordsFile = process.env.RECORDS_FILE;
+          const upstreamUrl = process.env.UPSTREAM_URL;
+    
+          if (!recordsFile) throw new Error('RECORDS_FILE env var is required');
+          if (!upstreamUrl) throw new Error('UPSTREAM_URL env var is required');
+    
+          // Return an ARRAY of matches; this avoids any ambiguity about formatting/newlines.
+          // -o=json forces JSON output
+          // The expression produces something like: [{"name":...}, ...]
+          const expr = '[.mirrors[] | select(.upstream == env(UPSTREAM_URL))]';
+    
+          const stdout = execYq(['e', '-o=json', expr, recordsFile], {
+            env: { ...process.env, UPSTREAM_URL: upstreamUrl },
+          }).trim();
+    
+          let matches;
+          try {
+            matches = JSON.parse(stdout);
+          } catch (e) {
+            throw new Error(`Could not parse yq JSON output: ${e.message}\nOutput:\n${stdout}`);
+          }
+    
+          if (!Array.isArray(matches)) {
+            throw new Error(`Expected yq to return an array, got: ${typeof matches}`);
+          }
+    
+          if (matches.length === 0) {
+            throw new Error(`No record found for upstream '${upstreamUrl}' in ${recordsFile}`);
+          }
+    
+          if (matches.length > 1) {
+            // If you prefer "take first", change this behavior.
+            throw new Error(
+              `Expected exactly 1 matching mirror record for upstream '${upstreamUrl}', but got ${matches.length}. ` +
+              `Please ensure upstream is unique in ${recordsFile}.`
+            );
+          }
+    
+          const rec = matches[0];
+    
+          const name = rec.name ?? '';
+          const upstream = rec.upstream ?? '';
+          const requester = rec.requester ?? '';
+          const justification = rec.justification ?? '';
+          const team = rec.team ?? '';
+          const since = rec.since ?? '';
+          const usecase = rec.usecase ?? '';
+          const verified = rec.verified ?? '';
+          const ticket = rec.ticket ?? '';
+          const automation = rec.automation ?? '';
+          const reasons = Array.isArray(rec.reasons) ? rec.reasons.join(' ') : (rec.reasons ?? '');
 
-        echo ${EXISTING_RECORD_JSON} | jq
+          // : supply chain risks map recorded by manage-records/upsert-entry
+          // ('exposed_dependabot' will be implemented later)
+          const risks = (rec.risks && typeof rec.risks === 'object') ? rec.risks : {};
+          const exposedSecretsRisks = Array.isArray(risks.exposed_secrets) ? risks.exposed_secrets : [];
+          const exposedSecrets = exposedSecretsRisks.length > 0;
+          const riskAssessment = exposedSecrets
+            ? 'Chose GHAS Secrets Exposure'
+            : 'Clear GHAS Secrets Scan';
+          const upstreamState = exposedSecrets
+            ? '🩸 Bled secrets from upstream'
+            : '🍀 No exposed secrets identified';
+    
+          let marketplace = rec.marketplace;
+          if (marketplace == null || marketplace === '' || marketplace === 'null') {
+            marketplace = 'Not published';
+          } else {
+            marketplace = String(marketplace);
+          }
+    
+          // Derive ORG/REPO from upstream URL
+          let org = '';
+          let repo = '';
+          try {
+            const u = new URL(String(upstream));
+            const parts = u.pathname.replace(/^\/+/, '').split('/');
+            org = parts[0] || '';
+            repo = (parts[1] || '').replace(/\.git$/, '');
+          } catch {}
+    
+          // Derive TEAM_NAME from ".../teams/<name>"
+          let teamName = '';
+          const teamStr = String(team || '');
+          const idx = teamStr.indexOf('/teams/');
+          if (idx >= 0) teamName = teamStr.slice(idx + '/teams/'.length);
+    
+          // : JSON-escape the free-text fields; they are interpolated inside the
+          // JSON payload literals below, and raw backslashes/quotes/newlines coming from the
+          // issue form (e.g. 'workflow\.yaml' from the body parser) break JSON.parse with
+          // 'Bad escaped character in JSON'.
+          const jsonSafe = (v) => JSON.stringify(String(v ?? '')).slice(1, -1);
 
-        # Extract fields using yq
-        name=$(echo ${EXISTING_RECORD_JSON} | jq -r '.name')
-        upstream=$(echo ${EXISTING_RECORD_JSON} | jq -r '.upstream')
-        requester=$(echo ${EXISTING_RECORD_JSON} | jq -r '.requester')
-        justification=$(echo ${EXISTING_RECORD_JSON} | jq -r '.justification')
-        team=$(echo ${EXISTING_RECORD_JSON} | jq -r '.team')
-        since=$(echo ${EXISTING_RECORD_JSON} | jq -r '.since')
-        marketplace=$(echo ${EXISTING_RECORD_JSON} | jq -r '.marketplace')
-        usecase=$(echo ${EXISTING_RECORD_JSON} | jq -r '.usecase')
-        reasons=$(echo ${EXISTING_RECORD_JSON} | jq -r '.reasons | join(" ")')
-        verified=$(echo ${EXISTING_RECORD_JSON} | jq -r '.verified')
-        ticket=$(echo ${EXISTING_RECORD_JSON} | jq -r '.ticket')
-        automation=$(echo ${EXISTING_RECORD_JSON} | jq -r '.automation')
-
-        if [ "${marketplace}" == "null" ]; then
-          marketplace="Not published"
-        fi
-
-        ORG=$(echo "${upstream}" | awk -F'/' '{print $4}')
-        REPO=$(echo "${upstream}" | awk -F'/' '{print $5}' | sed 's/\.git$//')
-        TEAM_NAME=$(echo "${team}" | awk -F "/teams/" '{ print $2 }')
-
-        echo "repository=${name}" >> $GITHUB_OUTPUT
-        echo "upstream=${upstream}" >> $GITHUB_OUTPUT
-        echo "requester=${requester}" >> $GITHUB_OUTPUT
-        echo "justification=${justification}" >> $GITHUB_OUTPUT
-        echo "team=${team}" >> $GITHUB_OUTPUT
-        echo "TEAM_NAME=${TEAM_NAME}" >> $GITHUB_OUTPUT
-        echo "since=${since}" >> $GITHUB_OUTPUT
-        echo "marketplace=${marketplace}" >> $GITHUB_OUTPUT
-        echo "verified=${verified}" >> $GITHUB_OUTPUT
-        echo "ticket=${ticket}" >> $GITHUB_OUTPUT
-        echo "automation=${automation}" >> $GITHUB_OUTPUT
-        echo "usecase=${usecase}" >> $GITHUB_OUTPUT
-        echo "reasons=${reasons}" >> $GITHUB_OUTPUT
-
-        echo "ORG_NAME=${ORG}" >> $GITHUB_OUTPUT
-        echo "REPO_NAME=${REPO}" >> $GITHUB_OUTPUT
+          core.setOutput('repository', name);
+          core.setOutput('upstream', upstream);
+          core.setOutput('requester', requester);
+          core.setOutput('justification', jsonSafe(justification));
+          core.setOutput('team', team);
+          core.setOutput('TEAM_NAME', teamName);
+          core.setOutput('since', since);
+          core.setOutput('marketplace', marketplace);
+          core.setOutput('verified', verified);
+          core.setOutput('ticket', ticket);
+          core.setOutput('automation', automation);
+          core.setOutput('usecase', usecase);
+          core.setOutput('reasons', jsonSafe(reasons));
+          core.setOutput('risks', JSON.stringify(risks));
+          core.setOutput('risk-assessment', riskAssessment);
+          core.setOutput('upstream-state', upstreamState);
+          core.setOutput('ORG_NAME', org);
+          core.setOutput('REPO_NAME', repo);
+    
+          // Full record JSON for downstream steps/debug
+          core.setOutput('json', JSON.stringify(rec));
+    
+          core.info(`Matched mirror record:\n${JSON.stringify(rec, null, 2)}`);
+    
+        
 
     - name: Start with the onboard thread message
       id: slack-thread
@@ -130,24 +222,19 @@ runs:
         # Formatting https://api.slack.com/reference/messaging/attachments
         payload: >-
           {
-              "text": ":github_actions: *New Github Action Mirror* ${{ steps.record.outputs.ORG_NAME }}/${{ steps.record.outputs.REPO_NAME }} :github_octocat:",
+              "text": ":github_actions: *New Github Action Mirror* for github.com repo :github_octocat:",
               "attachments": [
                   {
                       "color": "#B6B6B6",
                       "fields": [
                           {
-                            "title": "🪞 Mirror Repo",
+                            "title": "🪞 New Viasat Mirror Repo",
                             "value": "<${{ github.server_url }}/${{ steps.record.outputs.repository }}>",
                             "short": false
                           },
                           {
-                            "title": "⬆️ Upstream Repo",
+                            "title": "⬆️  GIthub.com Upstream Repo",
                             "value": "<${{ steps.record.outputs.upstream }}>",
-                            "short": false
-                          },
-                          {
-                            "title": "🏪 Marketplace ☑️ Verified ${{ steps.record.outputs.verified }}",
-                            "value": "<${{ steps.record.outputs.marketplace }}>",
                             "short": false
                           },
                           {
@@ -159,6 +246,33 @@ runs:
                             "title": "🎫 Ticket",
                             "value": "<${{ steps.record.outputs.ticket }}|#${{ github.event.issue.number }}>",
                             "short": true
+                          }
+                      ],
+                      "footer": "🤖 Automated by Vionix DevSecOps Platform :viasat-signal-animated-transparent:"
+                  }
+              ]
+          }
+
+    - name: Add the detail of the onboard thread message
+      uses: Viasat/vionix/actions/messaging/slack-notification@main
+      with:
+        channelId: ${{ inputs.slack-channel }}
+        slackBotToken: ${{ inputs.slack-token }}
+        # We need to provide email addresses so our library can do mentioning
+        # https://api.slack.com/reference/surfaces/formatting#mentioning-users
+        # Formatting https://api.slack.com/reference/messaging/attachments
+        payload: >-
+          {
+              "text": ":details-added: *Further details on* ${{ steps.record.outputs.ORG_NAME }}/${{ steps.record.outputs.REPO_NAME }}",
+              "thread_ts": "${{ steps.slack-thread.outputs.messageId }}",
+              "attachments": [
+                  {
+                      "color": "#B6B6B6",
+                      "fields": [
+                          {
+                            "title": "🏪 Marketplace ☑️ Verified ${{ steps.record.outputs.verified }}",
+                            "value": "<${{ steps.record.outputs.marketplace }}>",
+                            "short": false
                           },
                           {
                             "title": "👥 Team",
@@ -168,6 +282,16 @@ runs:
                           {
                             "title": ":github-logo: CODEOWNERS",
                             "value": "<${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/.github/CODEOWNERS|.github/CODEOWNERS>",
+                            "short": true
+                          },
+                          {
+                            "title": "🛡️ Supply Chain Risk",
+                            "value": "${{ steps.record.outputs.risk-assessment }}",
+                            "short": true
+                          },
+                          {
+                            "title": "Upstream State",
+                            "value": "${{ steps.record.outputs.upstream-state }}",
                             "short": true
                           },
                           {

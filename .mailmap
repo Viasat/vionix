@@ -1,5 +1,46 @@
+# .mailmap — canonical author identity map for this repository.
+# Format: Canonical Name <canonical@email> Commit Name <commit@email>
+# Used by: git log --use-mailmap, git shortlog, and git-filter-repo --mailmap
+#
+# How to use with git-filter-repo (CNCF migration pattern):
+#   pip install git-filter-repo
+#   git filter-repo --mailmap .mailmap
+#
+# See skills/cncf-migration-author-mapper/SKILL.md for the full workflow.
+
+# ── Verified: github.com identity confirmed via profile or org membership ─────
+
+# Marcello DeSales — github.com/marcellodesales (lead architect)
 Marcello DeSales <marcello.desales@gmail.com> Marcello DeSales <Marcello.DeSales@viasat.com>
 Marcello DeSales <marcello.desales@gmail.com> Marcello DeSales <marcello.desales@viasat.com>
 Marcello DeSales <marcello.desales@gmail.com> marcello.desales <marcello.desales@viasat.com>
 Marcello DeSales <marcello.desales@gmail.com> Marcello <Marcello.DeSales@viasat.com>
 Marcello DeSales <marcello.desales@gmail.com> <marcellodesales@gmail.com>
+
+# Julian Maze — github.com/julianmaze (confirmed company=Viasat, Infrastructure Automation)
+Julian Maze <39711481+julianmaze@users.noreply.github.com> Julian Maze <Julian.Maze@viasat.com>
+Julian Maze <39711481+julianmaze@users.noreply.github.com> Maze, Julian <Julian.Maze@viasat.com>
+
+# Mehk Panjabi — github.com/mpanjabi (confirmed name match)
+Mehk Panjabi <40701693+mpanjabi@users.noreply.github.com> Mehk Panjabi <Mehk.Panjabi@viasat.com>
+Mehk Panjabi <40701693+mpanjabi@users.noreply.github.com> Panjabi, Mehk <Mehk.Panjabi@viasat.com>
+
+# ── Unverified: github.com handle inferred, needs contributor confirmation ────
+# TODO: each person must confirm their github.com handle before git-filter-repo
+
+# David Garcia — github.com/dlgarcia808 (Viasat org member; name unconfirmed)
+David Garcia <93156667+dlgarcia808@users.noreply.github.com> David Garcia <david.garcia@viasat.com>
+David Garcia <93156667+dlgarcia808@users.noreply.github.com> Garcia, David <david.garcia@viasat.com>
+
+# Kevin Yang — no github.com handle confirmed; placeholder until resolved
+# TODO: Kevin Yang (kyang / KYANG on GHES) must provide their github.com username
+Kevin Yang <kevin.yang@example.com> Kevin Yang <kevin.yang@viasat.com>
+Kevin Yang <kevin.yang@example.com> Yang, Kevin <Kevin.Yang@viasat.com>
+
+# James Maier — no github.com handle found; placeholder until resolved
+# TODO: James Maier (jamaier on GHES) must provide their github.com username
+James Maier <james.maier@example.com> James Maier <James.Maier@viasat.com>
+James Maier <james.maier@example.com> Maier, James <James.Maier@viasat.com>
+
+# ── Service accounts ──────────────────────────────────────────────────────────
+Vionix Bot <noreply@vionix.io> vionix-devsecops, svc_ <svc_vionix-devsecops@hq.corp.viasat.com>

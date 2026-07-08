@@ -21,6 +21,9 @@ outputs:
   assigned-username: 
     description: 'username who got assigned the ticket'
     value: ${{ steps.assign.outputs.username }}
+  weighted-assignees:
+    description: 'the weighted user:weight list handed to the auto-assign step'
+    value: ${{ steps.weighted-assignees.outputs.assignees }}
 runs:
   using: composite
   steps:
@@ -56,9 +59,167 @@ runs:
             body
           })
 
+    # : the pozil auto-assign 'teams' input resolves ALL team members, and the
+    # GitHub API includes members of child teams, so users outside the parent admin team
+    # were being assigned. Compute a weighted 'assignees' list from the DIRECT members of
+    # the parent lgtm-team only, weighting higher the users who have not worked on the
+    # most recent issues, so the assignment rotates fairly across the parent team.
+    - name: Compute weighted assignees from the parent team ${{ inputs.lgtm-team }}
+      id: weighted-assignees
+      uses: actions/github-script@v7
+      env:
+        LGTM_TEAM: ${{ inputs.lgtm-team }}
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const org = context.repo.owner;
+          const teamSlug = process.env.LGTM_TEAM;
+
+          // 1. List ONLY the direct members of the parent team via GraphQL
+          //    'membership: IMMEDIATE'. The REST 'List team members' API cannot do this:
+          //    it always includes members of child teams, and subtracting child-team
+          //    members wrongly drops direct admins who also belong to a subteam
+          //    (e.g. mirror requesters added to the am-* teams).
+          const directMembers = [];
+          let cursor = null;
+          while (true) {
+            const result = await github.graphql(`
+              query($org: String!, $team: String!, $cursor: String) {
+                organization(login: $org) {
+                  team(slug: $team) {
+                    members(first: 100, membership: IMMEDIATE, after: $cursor) {
+                      totalCount
+                      pageInfo { hasNextPage endCursor }
+                      nodes { login }
+                    }
+                  }
+                }
+              }`, { org, team: teamSlug, cursor });
+            const members = result.organization?.team?.members;
+            if (!members) {
+              console.log(`WARNING: GraphQL returned no team for '${org}/${teamSlug}'.`);
+              break;
+            }
+            members.nodes.forEach(n => directMembers.push(n.login));
+            if (!members.pageInfo.hasNextPage) break;
+            cursor = members.pageInfo.endCursor;
+          }
+
+          let parentMembers = directMembers;
+          if (parentMembers.length === 0) {
+            console.log(`WARNING: no IMMEDIATE members found for '${org}/${teamSlug}': falling back to the REST members list (includes child teams).`);
+            const allMembers = await github.paginate(github.rest.teams.listMembersInOrg, {
+              org, team_slug: teamSlug, per_page: 100
+            });
+            parentMembers = allMembers.map(m => m.login);
+          }
+
+          console.log(`👥 Parent team '${org}/${teamSlug}' direct (IMMEDIATE) members (${parentMembers.length}): ${parentMembers.join(', ')}`);
+
+          // 2. Load the last X*2 issues, where X is the parent team size, excluding PRs
+          //    and the current issue being assigned.
+          const X = parentMembers.length;
+          const windowSize = X * 2;
+          const issues = [];
+          for await (const response of github.paginate.iterator(github.rest.issues.listForRepo, {
+            ...context.repo, state: 'all', sort: 'created', direction: 'desc', per_page: 100
+          })) {
+            for (const issue of response.data) {
+              if (issue.pull_request) continue;
+              if (issue.number === context.issue.number) continue;
+              issues.push(issue);
+              if (issues.length >= windowSize) break;
+            }
+            if (issues.length >= windowSize) break;
+          }
+
+          // 3. Count how many of the recent issues each parent team user was assigned to.
+          const counts = Object.fromEntries(parentMembers.map(l => [l, 0]));
+          const issueLines = [];
+          let assignedInLastX = 0;
+          issues.forEach((issue, idx) => {
+            const assignees = (issue.assignees || []).map(a => a.login);
+            const window = idx < X ? 'last-X' : 'last-X*2';
+            issueLines.push(`🎫 #${issue.number} [${window}] — assignees: ${assignees.map(l => '@' + l).join(', ') || '(none)'}`);
+            console.log(`🎫 Issue #${issue.number} (${window} window): assignees=[${assignees.join(', ') || 'none'}]`);
+            for (const login of assignees) {
+              const match = parentMembers.find(l => l.toLowerCase() === login.toLowerCase());
+              if (!match) continue;
+              counts[match] += 1;
+              if (idx < X) assignedInLastX += 1;
+            }
+          });
+
+          // 4. Build the weights (https://github.com/pozil/auto-assign-issue):
+          //    'octocat:4,cat' means octocat has 4 chances out of 5 to be selected. Users who
+          //    have NOT worked recently receive higher weights. When none of the parent team
+          //    worked in the last X issues, offer everyone with equal chances.
+          const weights = {};
+          if (assignedInLastX === 0) {
+            parentMembers.forEach(login => { weights[login] = 1; });
+            console.log(`⚖️ None of the parent team was assigned in the last ${X} issues: offering all users with equal weights.`);
+          } else {
+            const maxCount = Math.max(...Object.values(counts));
+            parentMembers.forEach(login => { weights[login] = (maxCount - counts[login]) + 1; });
+          }
+          const assigneesParam = parentMembers
+            .map(login => (weights[login] > 1 ? `${login}:${weights[login]}` : login))
+            .join(',');
+
+          console.log(`🧮 Assignment counts over the last ${issues.length} issues: ${JSON.stringify(counts)}`);
+          console.log(`⚖️ Weights: ${JSON.stringify(weights)}`);
+          console.log(`🎯 assignees parameter: ${assigneesParam}`);
+
+          core.setOutput('assignees', assigneesParam);
+          core.setOutput('team-members', parentMembers.join(','));
+
+          // Step summary: team members, the issues behind the decision, and the weights
+          await core.summary
+            .addHeading('🎯 Weighted issue assignment', 2)
+            .addHeading(`👥 LGTM parent team @${org}/${teamSlug} — direct members (${parentMembers.length})`, 3)
+            .addList(parentMembers.map(login => `@${login}`))
+            .addHeading(`🎫 Last ${issues.length} issues considered for the decision (window X*2 = ${windowSize})`, 3)
+            .addList(issueLines)
+            .addHeading('⚖️ Weights for the assignment', 3)
+            .addList(parentMembers.map(login => `@${login} → weight ${weights[login]} (${counts[login]} recent assignment(s))`))
+            .addRaw(`\n🧮 \`assignees\` parameter handed to the auto-assign: \`${assigneesParam}\`\n`)
+            .write();
+
+    - name: Debug the weighted assignment handed off to the auto-assign step
+      shell: bash
+      run: |
+        echo "👥 Parent team '${{ inputs.lgtm-team }}' direct members: ${{ steps.weighted-assignees.outputs.team-members }}"
+        echo "🎯 Weighted assignees (user:weight) computed from the recent issues: ${{ steps.weighted-assignees.outputs.assignees }}"
+        echo "🔢 Number of assignees to pick: ${{ inputs.team-assign-number }}"
+
     - name: Auto-assign issue
-      uses: Viasat/pozil-auto-assign-issue@v1.4.0
+      # : v1.4.0 predates the weighted 'user:weight' syntax and assigned the literal
+      # string (e.g. 'rcampanari:2'), so nobody was selected. v4 parses the weights natively.
+      uses: pozil/auto-assign-issue@af6beea6bdf1e8eb373f061c5bc168681fc6d011 # v4.0.1
       with:
         repo-token: ${{ steps.authenticate.outputs.token }}
-        teams: ${{ inputs.lgtm-team }}
+        assignees: ${{ steps.weighted-assignees.outputs.assignees }}
         numOfAssignee: ${{ inputs.team-assign-number }}
+
+    # : read back who the auto-assign selected, expose it as the
+    # 'assigned-username' output, and record it in the step summary.
+    - name: Show the selected user for the assignment
+      id: assign
+      uses: actions/github-script@v7
+      with:
+        github-token: ${{ steps.authenticate.outputs.token }}
+        script: |
+          const { data: issue } = await github.rest.issues.get({
+            ...context.repo,
+            issue_number: context.issue.number
+          });
+          // : strip any ':weight' suffix leaking from the weighted assignees
+          // parameter (e.g. 'rcampanari:2' -> 'rcampanari') so the output is always a login
+          const selected = (issue.assignees || []).map(a => String(a.login).split(':')[0]);
+          console.log(`🙋 Selected assignee(s): ${selected.map(l => '@' + l).join(', ') || '(none)'}`);
+          core.setOutput('username', selected.join(','));
+
+          await core.summary
+            .addHeading('🙋 Selected for the assignment', 3)
+            .addList(selected.length ? selected.map(l => `@${l}`) : ['(none assigned)'])
+            .write();

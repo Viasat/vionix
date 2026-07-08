@@ -44,8 +44,10 @@ runs:
         
         This index lists all mirrored GitHub Actions and links to their detailed records.
         
-        | Name | Upstream | Is verified? | Requester |
-        |------|----------|--------------|-----------|
+        Compliance legend (): ✅ 📍 = used in the declared usecase · ✅ 🧭 = used elsewhere · ❌ = not cross-referenced (garbage-collection candidate) · empty = not checked yet.
+        
+        | Org/Repo | Mirror | Upstream | Is verified? | Requester | Customization Needed | Compliance |
+        |----------|--------|----------|--------------|-----------|----------------------|------------|
         EOF
 
         while IFS= read -r RECORD_JSON; do
@@ -71,8 +73,15 @@ runs:
             verified="N/A"
           fi
 
-          # Each row: name (link to MD), verified, update (when), branches, tags
-          echo "| :octocat: [${name}](./${RECORD_MD}) | ${upstream} | [${verified}](${marketplace}) | @${requester} |" >> ${INDEX_MD}
+          # : 'customization' holds the viasat/* branch name(s) when the mirror carries
+          # Viasat customizations that must be maintained across syncs (empty when pristine)
+          customization=$(echo ${RECORD_JSON} | jq -r '.customization // ""')
+
+          #  compliance emoji: ✅ 📍 declared · ✅ 🧭 different · ❌ not cross-referenced · empty when unchecked
+          compliance=$(echo ${RECORD_JSON} | jq -r 'if .compliance == null then "" elif .compliance.crossReferenced == true and .compliance.location == "declared" then "✅ 📍" elif .compliance.crossReferenced == true then "✅ 🧭" else "❌" end')
+
+          # Each row: Org/Repo (from upstream) first, then the Mirror link (former Name column)
+          echo "| ${ORG}/${REPO} | :octocat: [${name}](./${RECORD_MD}) | ${upstream} | [${verified}](${marketplace}) | @${requester} | ${customization} | ${compliance} |" >> ${INDEX_MD}
         done < <(yq -o=json '.mirrors[]' ${RECORDS_FILE} | jq -c '.')
 
         echo "Finished processing ${INDEX_MD}"

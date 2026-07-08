@@ -2,7 +2,8 @@
 #### CodeQL for Github actions 
 #### https://github.blog/security/application-security/how-to-secure-your-github-actions-workflows-with-codeql/
 ####
-name: github-ghas-codeql-actions
+# Do not use the name on reusable workflows
+# name: github-ghas-codeql-actions
 
 on:
   workflow_call:
@@ -11,7 +12,7 @@ on:
         description: "Docker-in-docker (dind) runner to use base label"
         required: false
         type: string
-        default: code-scanning
+        default: vionix
 
       codeql-queries-list:
         description: "The list of codeql query packs to run against the code"
@@ -30,10 +31,10 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
   
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@820e3160e279568db735cee8ed8f8e77a6da7818 # v3.32.6
         with:
           languages: actions
           # https://docs.github.com/en/enterprise-server@3.18/code-security/code-scanning/managing-your-code-scanning-configuration/actions-built-in-queries
@@ -41,6 +42,6 @@ jobs:
           queries: ${{ inputs.codeql-queries-list }}
   
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@820e3160e279568db735cee8ed8f8e77a6da7818 # v3.32.6
         with:
           category: "/language:actions"

@@ -1,0 +1,168 @@
+#####
+##### This is the 2024 version of the action.yaml from the prisma cloud action repo at
+##### https://github.com/Viasat/vionix/blob/main/actions/docker/prisma-cloud-scan/action.yaml
+#####
+name: "Prisma Docker Image Scanner"
+description: "GitHub Action to Run Prisma Cloud's twistcli docker image scanner"
+author: "vionix"
+branding:
+  icon: "anchor"
+  color: "blue"
+inputs:
+  # https://docs.paloaltonetworks.com/prisma/prisma-cloud/prisma-cloud-admin-compute/vulnerability_management/base_images
+  prisma-cloud-twistcli-docker-image:
+    description: "The docker image of a twistcli binary"
+    required: false
+    default: "<docker-registry>/devsecops/client/runtime/twistcli"
+  prisma-cloud-twistcli-docker-image-tag:
+    description: "The tag for the docker image"
+    required: false
+    default: "2f14b4c-develop"
+  prisma-cloud-url:
+    description: "The console URL: DEV: https://twistlock-dev.<twistlock-dev-host> | PROD: https://<twistlock-host>"
+    required: true
+    default: "https://<twistlock-host>"
+  prisma-cloud-username:
+    description: "The username to authenticate to the given prisma cloud host (from your account)"
+    required: true
+  prisma-cloud-password:
+    description: "The password associated to the username to authenticate to the given prisma cloud host (from your account)"
+    required: true
+  prisma-cloud-job-name:
+    description: "The name of the CI job that built"
+    required: false
+    default: vionix-pipeline
+  prisma-cloud-job-url:
+    description: "The trace to the job URL so the user can double/triple check"
+    required: false
+    default: https://github.com/org/repo/actions/runs/ID
+  prisma-cloud-project:
+    description: "The project associated with the scan within the prisma cloud"
+    required: true
+  docker-image-tag-to-scan:
+    description: "The name of the Docker image tag to scan in the format of repo:tag"
+    required: true
+#   fail-on-execution-failure:
+#     description: "If the scan must fail when the execution fails"
+#     required: true
+#     type: boolean
+#     default: false
+
+# https://docs.github.com/en/actions/creating-actions/creating-a-docker-container-action
+# https://docs.github.com/en/actions/creating-actions/metadata-syntax-for-github-actions#example-declaring-outputs-for-composite-actions
+outputs:
+  scan-results-filename:
+    description: "The scan results file name"
+    value: ${{ steps.set-scan-result.outputs.scan-results-filename }}
+  scan-results-url:
+    description: "The url to the result details at the prisma console used"
+    value: ${{ steps.set-scan-result.outputs.scan-results-url }}
+  scan-results-id:
+    description: "The results ID to be used as search filter in prisma console"
+    value: ${{ steps.set-scan-result.outputs.scan-results-id }}
+  scan-error-message:
+    description: "In case the scan didn't work and there are error details"
+    value: ${{ steps.set-scan-result.outputs.scan-error-message }}
+  scan-error-status-code:
+    description: "The status code from the error, if any"
+    value: ${{ steps.set-scan-result.outputs.scan-error-status-code }}
+  passed-compliance-scan:
+    description: "Boolean of whether the scan passed compliances or not"
+    value: ${{ steps.set-scan-result.outputs.passed-compliance-scan}}
+  passed-vulnerability-scan:
+    description: "Boolean of Whether the scan passed vulnerability scans or not"
+    value: ${{ steps.set-scan-result.outputs.passed-vulnerability-scan }}
+runs:
+  # https://docs.github.com/en/actions/creating-actions/creating-a-composite-action
+  using: composite
+  steps:
+    - name: Current env
+      shell: bash
+      run: |
+        echo "Current env"
+        env
+        ls -la
+
+    - name: Scan docker image with Twistcli with given parameters
+      # Avoid "Required property is missing: shell"
+      # https://stackoverflow.com/questions/71041836/github-actions-required-property-is-missing-shell/71042698#71042698
+      shell: bash {0}
+      run: |
+        echo "logs now" > scan-output.log
+        cat scan-output.log
+        export REPORT_FILE_NAME=twistcli-output-results.json
+        echo "REPORT_FILE_NAME=twistcli-output-results.json" >> $GITHUB_ENV
+        echo "Executing 'docker run -u root -v ${GITHUB_WORKSPACE}:${GITHUB_WORKSPACE} -w ${GITHUB_WORKSPACE} -v /var/run/docker.sock:/var/run/docker.sock -e JOB_NAME=${{ inputs.prisma-cloud-job-name }} -e JOB_URL=${{ inputs.prisma-cloud-job-url }} ${{ inputs.prisma-cloud-twistcli-docker-image }} images scan --address ${{ inputs.prisma-cloud-url }} --project '${{ inputs.prisma-cloud-project }}' -u ${{ inputs.prisma-cloud-username }} -p ******** --details --output-file ${REPORT_FILE_NAME} ${{ inputs.docker-image-tag-to-scan }}"
+        docker run -u root -v ${GITHUB_WORKSPACE}:${GITHUB_WORKSPACE} -w ${GITHUB_WORKSPACE} -v /var/run/docker.sock:/var/run/docker.sock -e JOB_NAME=${{ inputs.prisma-cloud-job-name }} -e JOB_URL=${{ inputs.prisma-cloud-job-url }} ${{ inputs.prisma-cloud-twistcli-docker-image }} images scan --address ${{ inputs.prisma-cloud-url }} --project "${{ inputs.prisma-cloud-project }}" -u ${{ inputs.prisma-cloud-username }} -p ${{ inputs.prisma-cloud-password }} --details --output-file ${REPORT_FILE_NAME} ${{ inputs.docker-image-tag-to-scan }} > scan-output.log 2>&1
+        if [ -f scan-output.log ]; then
+          echo "Prisma Clout Output is below..."
+          cat scan-output.log
+          echo "Processing the error file..."
+          ERROR_MESSAGE=$(cat scan-output.log | grep "Error:" | awk -F "Error: " '{print $2}')
+          if [ -z "${ERROR_MESSAGE}" ]; then
+            echo "Command succeeded"
+            echo "Setting permission of the log file to 777 as it was created by root in container"
+            ls -la
+            docker run --rm -u root -v $(pwd):$(pwd) -w $(pwd) --entrypoint bash "${{ inputs.prisma-cloud-twistcli-docker-image }}" -c "chmod 777 ${REPORT_FILE_NAME}"
+          else
+            STATUS_CODE=$(cat scan-output.log | grep "Status: " | grep -v "Downloaded" | awk -F "Status: " '{ print $2 }')
+            echo "STATUS_CODE=${STATUS_CODE}" >> $GITHUB_ENV
+            echo "ERROR_MESSAGE=${ERROR_MESSAGE}" >> $GITHUB_ENV
+            echo "ERROR_OCCURRED=true" >> $GITHUB_ENV
+          fi          
+          
+        fi
+
+    - name: View results of the generated logs
+      shell: bash
+      if: env.ERROR_OCCURRED == ''
+      env:
+        REPORT_FILE_NAME: twistcli-output-results.json
+      run: |
+        cat ${REPORT_FILE_NAME} | jq
+ 
+    - name: Set the outputs of this scanner
+      id: set-scan-result
+      shell: bash
+      env:
+        REPORT_FILE_NAME: twistcli-output-results.json
+      run: "echo \"scan-error-status-code=${STATUS_CODE}\" >> $GITHUB_OUTPUT\necho \"scan-error-message=${ERROR_MESSAGE}\" >> $GITHUB_OUTPUT\nif [ -n \"${ERROR_MESSAGE}\" ]; then\n  echo \"scan-results-filename=\" >> $GITHUB_OUTPUT\n  echo \"scan-results-url=\" >> $GITHUB_OUTPUT\n  echo \"scan-results-id=\" >> $GITHUB_OUTPUT\n  echo \"passed-compliance-scan=false\" >> $GITHUB_OUTPUT\n  echo \"passed-vulnerability-scan=false\" >> $GITHUB_OUTPUT\n  \nelse\n  if [ -f ${REPORT_FILE_NAME} ]; then\n    RESULTS_URL=$(cat ${REPORT_FILE_NAME} | jq -r '.consoleURL')\n    echo \"RESULTS_URL: ${RESULTS_URL}\"\n    RESULTS_ID=\"sha256:$(echo ${RESULTS_URL} | awk -F\"sha256%3A\" '{ print $2 }')\"\n    echo \"RESULTS_ID: ${RESULTS_ID}\"\n    COMPL_RESULTS=$(cat ${REPORT_FILE_NAME} | jq -r '.results[0].complianceScanPassed')\n    echo \"COMPL_RESULTS: ${COMPL_RESULTS}\"\n    VULN_RESULTS=$(cat ${REPORT_FILE_NAME} | jq -r '.results[0].vulnerabilityScanPassed')\n    echo \"VULN_RESULTS: ${VULN_RESULTS}\"\n    echo \"scan-results-filename=${REPORT_FILE_NAME}\" >> $GITHUB_OUTPUT\n    echo \"scan-results-url=$RESULTS_URL\" >> $GITHUB_OUTPUT\n    echo \"scan-results-id=$RESULTS_ID\" >> $GITHUB_OUTPUT\n    echo \"passed-compliance-scan=$COMPL_RESULTS\" >> $GITHUB_OUTPUT\n    echo \"passed-vulnerability-scan=$VULN_RESULTS\" >> $GITHUB_OUTPUT\n  fi\nfi\n"
+    # This cannot be added to the action itself, which would be ideal, it failed with https://github.com/Viasat/vionix/blob/main/actions/docker/prisma-cloud-scan/action.yaml
+    # https://github.com/docker/build-push-action/issues/225#issuecomment-725357235
+    # Just upload the docker image as artifact before pushing
+    - name: Upload results log as an artifact
+      uses: actions/upload-artifact@v3.2.1-node20
+      with:
+        name: twistcli-output-results.json
+        path: twistcli-output-results.json
+        include-hidden-files: true
+        if-no-files-found: error
+
+    - name: Set the outputs of this scanner
+      if: env.ERROR_OCCURRED != ''
+      shell: bash
+      run: |
+        echo "Failing because there was an error..."
+        exit 1
+
+      # GHAS Phase 2 Dependabot
+  # https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/uploading-a-sarif-file-to-github
+#    - name: Convert results of ${REPORT_FILE_NAME} to twistcli-prisma-results.sarif
+#      shell: bash
+#      env:
+#        REPORT_FILE_NAME: twistcli-output-results.json
+#      run: |
+#        echo "Executing 'docker run --rm -u root -v $(pwd):$(pwd) -w $(pwd) -e TWISTCLI_RESULTS_JSON_PATH=$(pwd)/${REPORT_FILE_NAME} -e TWISTCLI_RESULTS_SARIF_PATH=$(pwd)/twistcli-prisma-results.sarif <docker-registry>/devsecops/platform/action/prisma/results-to-sarif-converter:179f331'"
+#        docker run --rm -u root -v $(pwd):$(pwd) -w $(pwd) -e TWISTCLI_RESULTS_JSON_PATH=$(pwd)/${REPORT_FILE_NAME} -e TWISTCLI_RESULTS_SARIF_PATH=$(pwd)/twistcli-prisma-results.sarif <docker-registry>/devsecops/platform/action/prisma/results-to-sarif-converter:179f331
+#
+#    - name: View results of twistcli-prisma-results.sarif
+#      shell: bash
+#      run: cat twistcli-prisma-results.sarif |  docker run --rm -i imega/jq
+
+#    # TODO: This is until we have the Github Security Enterprise enabled
+#    # https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/uploading-a-sarif-file-to-github
+#    - name: Upload twistcli-prisma-results.sarif as artifact
+#      uses: Viasat/actions-upload-artifact@v2
+#      with:
+#        name: twistcli-prisma-results.sarif
+#        path: twistcli-prisma-results.sarif

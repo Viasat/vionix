@@ -8,28 +8,28 @@ inputs:
     required: false
     default: ''
   ref:
-    description: 'Git ref (branch, tag, or SHA).  Defaults to repository default branch'
+    description: 'Git ref (branch, tag, or SHA). Defaults to repository default branch'
     required: false
     default: ''
   token:
     description: 'GitHub token for authentication'
     required: true
   target_workflow:
-    description: 'Specific workflow file to analyze from . github/workflows/'
+    description: 'Specific workflow file to analyze from .github/workflows/'
     required: false
     default: ''
   target_action:
-    description: 'Specific action. yml or action.yaml file path from any directory'
+    description: 'Specific action.yml or action.yaml file path from any directory'
     required: false
     default: ''
 
 outputs:
   sbom-output-dir:
     description: 'Directory path containing all generated SBOM files'
-    value: ${{ steps.sbom.outputs. sbom-output-dir }}
+    value: ${{ steps.sbom.outputs.sbom-output-dir }}
   sbom-files:
     description: 'JSON array of all generated SBOM files'
-    value: ${{ steps.sbom. outputs.sbom-files }}
+    value: ${{ steps.sbom.outputs.sbom-files }}
   sbom-json-files:
     description: 'JSON array of generated JSON SBOM files'
     value: ${{ steps.sbom.outputs.sbom-json-files }}
@@ -41,7 +41,7 @@ outputs:
     value: ${{ steps.sbom.outputs.repository }}
   ref:
     description: 'Git reference used for analysis'
-    value: ${{ steps.sbom.outputs. ref }}
+    value: ${{ steps.sbom.outputs.ref }}
   ref-type:
     description: 'Type of reference (tag, branch, or sha)'
     value: ${{ steps.sbom.outputs.ref-type }}
@@ -62,7 +62,7 @@ outputs:
     value: ${{ steps.sbom.outputs.total-actions }}
   total-dependencies:
     description: 'Total number of dependencies'
-    value: ${{ steps. sbom.outputs.total-dependencies }}
+    value: ${{ steps.sbom.outputs.total-dependencies }}
   total-docker-images:
     description: 'Total number of Docker images referenced'
     value: ${{ steps.sbom.outputs.total-docker-images }}
@@ -108,11 +108,11 @@ runs:
           // ============================================
           // Input Processing
           // ============================================
-          let repoInput = process.env. REPO_INPUT || '${{ github.repository }}';
-          let refInput = process.env. REF_INPUT || '';
-          let tokenInput = process. env.TOKEN_INPUT || '${{ secrets.GITHUB_TOKEN }}';
+          let repoInput = process.env.REPO_INPUT || '${{ github.repository }}';
+          let refInput = process.env.REF_INPUT || '';
+          let tokenInput = process.env.TOKEN_INPUT || '${{ secrets.GITHUB_TOKEN }}';
           let targetWorkflow = process.env.TARGET_WORKFLOW || '';
-          let targetAction = process. env.TARGET_ACTION || '';
+          let targetAction = process.env.TARGET_ACTION || '';
 
           // Parse repository URL/reference
           let serverUrl = 'https://github.com';
@@ -140,7 +140,7 @@ runs:
               repo = parts[1];
               serverUrl = '${{ github.server_url }}' || 'https://github.com';
             } else {
-              core.setFailed(`Invalid repository format.  Use "org/repo" or full URL`);
+              core.setFailed(`Invalid repository format. Use "org/repo" or full URL`);
               return;
             }
           }
@@ -159,7 +159,7 @@ runs:
               // If no ref provided, fetch default branch
               if (!resolvedRef) {
                 core.info(`⏳ Resolving default branch for ${owner}/${repo}...`);
-                const repoUrl = `https://api.github. com/repos/${owner}/${repo}`;
+                const repoUrl = `https://api.github.com/repos/${owner}/${repo}`;
                 const repoResponse = curlWithAuth(repoUrl, token);
                 
                 if (repoResponse) {
@@ -180,21 +180,21 @@ runs:
 
               try {
                 // Try as a tag first
-                const tagsUrl = `https://api.github. com/repos/${owner}/${repo}/git/refs/tags/${resolvedRef}`;
+                const tagsUrl = `https://api.github.com/repos/${owner}/${repo}/git/refs/tags/${resolvedRef}`;
                 const tagResponse = curlWithAuth(tagsUrl, token);
                 
                 if (tagResponse) {
-                  const tagData = JSON. parse(tagResponse);
+                  const tagData = JSON.parse(tagResponse);
                   if (tagData.object && tagData.object.sha) {
-                    sha = tagData. object.sha;
+                    sha = tagData.object.sha;
                     refType = 'tag';
-                    core.info(`🏷️ Tag: ${resolvedRef} → ${sha. substring(0, 7)}`);
+                    core.info(`🏷️ Tag: ${resolvedRef} → ${sha.substring(0, 7)}`);
                   }
                 }
               } catch (e) {
                 // Not a tag, try as a branch
                 try {
-                  const branchUrl = `https://api.github. com/repos/${owner}/${repo}/git/refs/heads/${resolvedRef}`;
+                  const branchUrl = `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${resolvedRef}`;
                   const branchResponse = curlWithAuth(branchUrl, token);
                   
                   if (branchResponse) {
@@ -208,7 +208,7 @@ runs:
                 } catch (e2) {
                   // Assume it's already a SHA
                   refType = 'sha';
-                  core.info(`🔐 SHA: ${resolvedRef. substring(0, 7)}`);
+                  core.info(`🔐 SHA: ${resolvedRef.substring(0, 7)}`);
                 }
               }
 
@@ -241,8 +241,8 @@ runs:
           // ============================================
           class CountdownLatch {
             constructor(count) {
-              this. count = count;
-              this. promises = [];
+              this.count = count;
+              this.promises = [];
               this.resolve = null;
               this.promise = new Promise(resolve => {
                 this.resolve = resolve;
@@ -307,7 +307,7 @@ runs:
             }
 
             const [repoPath, ref] = parts;
-            const [actionOwner, actionRepo, ... subPath] = repoPath.split('/');
+            const [actionOwner, actionRepo, ...subPath] = repoPath.split('/');
 
             if (! actionOwner || !actionRepo) {
               core.warning(`Invalid action reference: ${actionRef}`);
@@ -318,7 +318,7 @@ runs:
               type: 'github-action',
               owner: actionOwner,
               repo: actionRepo,
-              subPath: subPath.length > 0 ? subPath. join('/') : '',
+              subPath: subPath.length > 0 ? subPath.join('/') : '',
               ref,
               original: actionRef
             };
@@ -358,7 +358,7 @@ runs:
 
               return actionData;
             } catch (error) {
-              core.warning(`Failed to fetch action. yml for ${actionOwner}/${actionRepo}@${ref}: ${error.message}`);
+              core.warning(`Failed to fetch action.yml for ${actionOwner}/${actionRepo}@${ref}: ${error.message}`);
               return { dependencies: [], runs: 'unknown', name: `${actionOwner}/${actionRepo}` };
             }
           }
@@ -375,15 +375,15 @@ runs:
               try {
                 try {
                   const runsCmd = `yq -e '.runs' ${tempFile}`;
-                  const runsOutput = execSync(runsCmd, { encoding: 'utf8' }). trim();
-                  actionData. runs = runsOutput;
+                  const runsOutput = execSync(runsCmd, { encoding: 'utf8' }).trim();
+                  actionData.runs = runsOutput;
                 } catch (e) {
-                  actionData. runs = 'unknown';
+                  actionData.runs = 'unknown';
                 }
 
                 actionData.dependencies = [];
                 try {
-                  const stepsCmd = `yq -e '. runs.steps[]?. uses // empty' ${tempFile}`;
+                  const stepsCmd = `yq -e '.runs.steps[]?.uses // empty' ${tempFile}`;
                   const stepsOutput = execSync(stepsCmd, { encoding: 'utf8' });
                   actionData.dependencies = stepsOutput
                     .split('\n')
@@ -393,7 +393,7 @@ runs:
                 }
 
                 try {
-                  const nameCmd = `yq -e '. name' ${tempFile}`;
+                  const nameCmd = `yq -e '.name' ${tempFile}`;
                   actionData.name = execSync(nameCmd, { encoding: 'utf8' }).trim();
                 } catch (e) {
                   actionData.name = actionOwner && actionRepo ? `${actionOwner}/${actionRepo}` : 'Unknown Action';
@@ -427,9 +427,9 @@ runs:
             try {
               const cacheKey = crypto
                 .createHash('md5')
-                . update(`sha-${actionOwner}/${actionRepo}@${ref}`)
+                .update(`sha-${actionOwner}/${actionRepo}@${ref}`)
                 .digest('hex');
-              const cachePath = path.join(CACHE_DIR, `${cacheKey}. json`);
+              const cachePath = path.join(CACHE_DIR, `${cacheKey}.json`);
 
               if (fs.existsSync(cachePath)) {
                 return JSON.parse(fs.readFileSync(cachePath, 'utf8'));
@@ -440,7 +440,7 @@ runs:
               let refType = 'unknown';
 
               try {
-                const tagsUrl = `https://api. github.com/repos/${actionOwner}/${actionRepo}/git/refs/tags/${ref}`;
+                const tagsUrl = `https://api.github.com/repos/${actionOwner}/${actionRepo}/git/refs/tags/${ref}`;
                 const tagResponse = curlWithAuth(tagsUrl, token);
                 if (tagResponse) {
                   const tagData = JSON.parse(tagResponse);
@@ -452,7 +452,7 @@ runs:
                 }
               } catch (e) {
                 try {
-                  const branchUrl = `https://api.github. com/repos/${actionOwner}/${actionRepo}/git/refs/heads/${ref}`;
+                  const branchUrl = `https://api.github.com/repos/${actionOwner}/${actionRepo}/git/refs/heads/${ref}`;
                   const branchResponse = curlWithAuth(branchUrl, token);
                   if (branchResponse) {
                     const branchData = JSON.parse(branchResponse);
@@ -484,8 +484,8 @@ runs:
               this.edges = [];
               this.visiting = new Set();
               this.visited = new Set();
-              this. dockerImages = new Map();
-              this. token = token;
+              this.dockerImages = new Map();
+              this.token = token;
               this.targetRef = targetRef;
               this.analysisType = analysisType;
             }
@@ -493,7 +493,7 @@ runs:
             async buildFromWorkflow(workflowPath) {
               core.info(`\n📋 Analyzing workflow: ${workflowPath}\n`);
 
-              const usesCmd = `yq -e '.jobs[]. steps[]?.uses // empty' ${workflowPath}`;
+              const usesCmd = `yq -e '.jobs[].steps[]?.uses // empty' ${workflowPath}`;
               let allUses = [];
               try {
                 const output = execSync(usesCmd, { encoding: 'utf8' });
@@ -526,7 +526,7 @@ runs:
               core.info(`\n📋 Analyzing action file: ${actionFilePath}\n`);
 
               if (!fs.existsSync(actionFilePath)) {
-                core. setFailed(`Action file not found: ${actionFilePath}`);
+                core.setFailed(`Action file not found: ${actionFilePath}`);
                 return;
               }
 
@@ -573,7 +573,7 @@ runs:
               if (parsedRef.type === 'docker-image') {
                 this.dockerImages.set(parsedRef.image, { type: 'image' });
                 if (parentId) {
-                  this. edges.push({ from: parentId, to: `docker://${parsedRef.image}` });
+                  this.edges.push({ from: parentId, to: `docker://${parsedRef.image}` });
                 }
                 return;
               }
@@ -601,7 +601,7 @@ runs:
 
                 if (this.visited.has(nodeId)) {
                   if (parentId) {
-                    this. edges.push({ from: parentId, to: nodeId });
+                    this.edges.push({ from: parentId, to: nodeId });
                   }
                   return;
                 }
@@ -614,7 +614,7 @@ runs:
                   return;
                 }
 
-                this. visiting.add(nodeId);
+                this.visiting.add(nodeId);
 
                 try {
                   const refInfo = await resolveRefToSha(actionOwner, actionRepo, ref, this.token);
@@ -709,22 +709,22 @@ runs:
                 timestamp: new Date().toISOString(),
                 analysisType: this.analysisType,
                 repository: `${owner}/${repo}`,
-                ref: this.targetRef. ref,
+                ref: this.targetRef.ref,
                 sha: this.targetRef.sha,
-                shortSha: this.targetRef. sha.substring(0, 7),
+                shortSha: this.targetRef.sha.substring(0, 7),
                 refType: this.targetRef.refType,
                 serverUrl: serverUrl,
                 nodes: Array.from(this.nodes.values()).map(node => ({
                   id: node.id,
-                  type: node. type,
-                  .. .(node.type === 'github-action' && {
+                  type: node.type,
+                  ...(node.type === 'github-action' && {
                     owner: node.owner,
                     repo: node.repo,
                     ref: node.ref,
                     refType: node.refType,
                     sha: node.sha,
                     shortSha: node.sha.substring(0, 7),
-                    tagInfo: node. tagInfo,
+                    tagInfo: node.tagInfo,
                     actionName: node.actionData?.name,
                     actionDescription: node.actionData?.description,
                     runs: node.actionData?.runs
@@ -736,7 +736,7 @@ runs:
                     path: node.path,
                     name: node.name,
                     actionName: node.actionData?.name,
-                    actionDescription: node. actionData?.description,
+                    actionDescription: node.actionData?.description,
                     runs: node.actionData?.runs
                   }),
                   dependencies: node.dependencies || []
@@ -744,12 +744,12 @@ runs:
                 edges: this.edges,
                 dockerImages: Array.from(this.dockerImages.entries()).map(([image, info]) => ({
                   image,
-                  type: info. type
+                  type: info.type
                 })),
                 summary: {
                   totalNodes: this.nodes.size,
                   totalEdges: this.edges.length,
-                  totalDockerImages: this.dockerImages. size
+                  totalDockerImages: this.dockerImages.size
                 }
               };
               return sbom;
@@ -767,7 +767,7 @@ runs:
               report += `## Summary\n\n`;
               report += `- **Total Actions**: ${this.nodes.size}\n`;
               report += `- **Total Dependencies**: ${this.edges.length}\n`;
-              report += `- **Docker Images**: ${this.dockerImages. size}\n\n`;
+              report += `- **Docker Images**: ${this.dockerImages.size}\n\n`;
 
               report += `## Dependency Graph\n\n`;
               report += this.generateMermaidDiagram();
@@ -801,7 +801,7 @@ runs:
                   report += `- **Description**: ${node.actionData?.description || 'N/A'}\n`;
                   if (node.dependencies && node.dependencies.length > 0) {
                     report += `- **Direct Dependencies**:\n`;
-                    node.dependencies. forEach(dep => {
+                    node.dependencies.forEach(dep => {
                       report += `  - \`${dep}\`\n`;
                     });
                   } else {
@@ -830,7 +830,7 @@ runs:
             const targetRef = await resolveRef(owner, repo, refInput, tokenInput);
             core.info(`\n${'='.repeat(60)}`);
             core.info(`🎯 Target: ${owner}/${repo}@${targetRef.ref} (${targetRef.refType})`);
-            core.info(`📍 SHA: ${targetRef.sha. substring(0, 7)}`);
+            core.info(`📍 SHA: ${targetRef.sha.substring(0, 7)}`);
             core.info(`${'='.repeat(60)}\n`);
 
             let allGeneratedFiles = [];
@@ -851,7 +851,7 @@ runs:
               await builder.buildFromActionFile(targetAction);
 
               const jsonSbom = builder.generateJsonSbom();
-              const markdownReport = builder. generateMarkdownReport();
+              const markdownReport = builder.generateMarkdownReport();
               const mermaidDiagram = builder.generateMermaidDiagram();
 
               const baseName = path.basename(targetAction, path.extname(targetAction));
@@ -862,7 +862,7 @@ runs:
               fs.writeFileSync(mdPath, markdownReport);
 
               const jsonFileName = path.basename(jsonPath);
-              const mdFileName = path. basename(mdPath);
+              const mdFileName = path.basename(mdPath);
 
               allGeneratedFiles.push(jsonFileName, mdFileName);
               mermaidDiagrams.push(mermaidDiagram);
@@ -887,7 +887,7 @@ runs:
               core.info(`🔄 Analyzing GitHub Workflows`);
               core.info(`${'='.repeat(60)}\n`);
 
-              const workflowDir = '. github/workflows';
+              const workflowDir = '.github/workflows';
               let workflowFiles = [];
               
               if (targetWorkflow) {
@@ -909,7 +909,7 @@ runs:
               }
 
               if (workflowFiles.length === 0) {
-                core. warning('No workflow files to process');
+                core.warning('No workflow files to process');
                 return;
               }
 
@@ -928,7 +928,7 @@ runs:
 
                 const baseName = path.basename(filePath, path.extname(filePath));
                 const jsonPath = path.join(SBOM_OUTPUT_DIR, `${baseName}-sbom.json`);
-                const mdPath = path. join(SBOM_OUTPUT_DIR, `${baseName}-sbom.md`);
+                const mdPath = path.join(SBOM_OUTPUT_DIR, `${baseName}-sbom.md`);
 
                 fs.writeFileSync(jsonPath, JSON.stringify(jsonSbom, null, 2));
                 fs.writeFileSync(mdPath, markdownReport);
@@ -937,8 +937,8 @@ runs:
                 const mdFileName = path.basename(mdPath);
 
                 allGeneratedFiles.push(jsonFileName, mdFileName);
-                mermaidDiagrams. push(mermaidDiagram);
-                analysisMetadata. push({
+                mermaidDiagrams.push(mermaidDiagram);
+                analysisMetadata.push({
                   type: 'workflow',
                   baseName,
                   filePath,
@@ -948,10 +948,10 @@ runs:
                   markdownPath: mdPath,
                   totalNodes: builder.nodes.size,
                   totalEdges: builder.edges.length,
-                  totalDockerImages: builder.dockerImages. size
+                  totalDockerImages: builder.dockerImages.size
                 });
 
-                core. info(`\n✅ Generated: ${jsonFileName}`);
+                core.info(`\n✅ Generated: ${jsonFileName}`);
                 core.info(`✅ Generated: ${mdFileName}\n`);
               }
             }
@@ -961,14 +961,14 @@ runs:
             // ============================================
             core.setOutput('sbom-output-dir', SBOM_OUTPUT_DIR);
             core.setOutput('sbom-files', JSON.stringify(allGeneratedFiles));
-            core.setOutput('sbom-json-files', JSON.stringify(allGeneratedFiles. filter(f => f.endsWith('.json'))));
-            core. setOutput('sbom-markdown-files', JSON.stringify(allGeneratedFiles.filter(f => f.endsWith('.md'))));
+            core.setOutput('sbom-json-files', JSON.stringify(allGeneratedFiles.filter(f => f.endsWith('.json'))));
+            core.setOutput('sbom-markdown-files', JSON.stringify(allGeneratedFiles.filter(f => f.endsWith('.md'))));
             
             core.setOutput('repository', `${owner}/${repo}`);
             core.setOutput('ref', targetRef.ref);
-            core. setOutput('ref-type', targetRef.refType);
+            core.setOutput('ref-type', targetRef.refType);
             core.setOutput('sha', targetRef.sha);
-            core.setOutput('short-sha', targetRef.sha. substring(0, 7));
+            core.setOutput('short-sha', targetRef.sha.substring(0, 7));
             core.setOutput('server-url', serverUrl);
             core.setOutput('analysis-type', targetAction ? 'action' : 'workflow');
             
@@ -983,7 +983,7 @@ runs:
             
             core.setOutput('total-actions', totalActions);
             core.setOutput('total-dependencies', totalDeps);
-            core. setOutput('total-docker-images', totalDockerImages);
+            core.setOutput('total-docker-images', totalDockerImages);
             core.setOutput('analysis-timestamp', new Date().toISOString());
             core.setOutput('mermaid-diagram', mermaidDiagrams.join('\n\n---\n\n'));
             
@@ -992,7 +992,7 @@ runs:
               repository: `${owner}/${repo}`,
               ref: targetRef.ref,
               refType: targetRef.refType,
-              sha: targetRef. sha,
+              sha: targetRef.sha,
               shortSha: targetRef.sha.substring(0, 7),
               serverUrl,
               analysisType: targetAction ? 'action' : 'workflow',

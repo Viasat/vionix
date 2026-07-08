@@ -601,11 +601,36 @@ runs:
             }
 
             if (mirrorRepoName) {
+              // : when a previous sync was blocked by GHAS secret-scanning push
+              // protection, the mirror repo exists but is empty. The issue labels drive the
+              // resume flow: 'Exposed Secrets' marks the blocked state, and
+              // 'Resolved Exposed Secrets' is the user's confirmation that the secrets were
+              // reviewed/allowed, so we trust it and let the request resume.
+              const exposedSecretsPending = issueLabels.some(lbl => (lbl||'').toLowerCase() === 'exposed secrets');
+              const resolvedExposedSecrets = issueLabels.some(lbl => (lbl||'').toLowerCase() === 'resolved exposed secrets');
               try { 
                 console.log(`DEBUG: Checking if the proposed repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' does NOT exist...`);
                 await github.rest.repos.get({ owner, repo: mirrorRepoName });
-                console.log(`ERROR: the proposed mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' exists! We can't create the mirror.`);
-                errors.push(`The proposed mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' exists. Verify if the URL is correct!`); 
+                if (resolvedExposedSecrets) {
+                  console.log(`INFO: the mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' exists, but the 'Resolved Exposed Secrets' label is present: resuming the sync.`);
+                  notices.push(`The mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' already exists, but the 'Resolved Exposed Secrets' label is present: proceeding to re-sync after the GHAS exposed-secrets resolution.`);
+
+                } else if (exposedSecretsPending) {
+                  // Push protection takes priority over the plain repo-exists error
+                  console.log(`ERROR: the mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' exists and is pending the GHAS exposed-secrets resolution.`);
+                  errors.push([
+                    `🔐 **GHAS Push Protection blocked the mirror sync** to '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}': the repo exists but is empty because the previous push was rejected (\`GH013\`: push cannot contain secrets).`,
+                    `To resume this request:`,
+                    `    1. Open each unblock-secret URL from the earlier '🔐 GHAS Push Protection blocked the mirror sync' comment on this issue.`,
+                    `    2. Mark the secret as **It's used in tests** (or the appropriate reason) and confirm.`,
+                    `    3. Add the label 'Resolved Exposed Secrets' to this issue.`,
+                    `    4. Comment '@vionix lgtm' to resume the mirror sync.`
+                  ].join('\n'));
+
+                } else {
+                  console.log(`ERROR: the proposed mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' exists! We can't create the mirror.`);
+                  errors.push(`The proposed mirror repo '${process.env.GITHUB_SERVER_URL}/${owner}/${mirrorRepoName}' exists. Verify if the URL is correct!`); 
+                }
 
               } catch(e) { 
                 if (e.status && e.status !== 404) {
@@ -841,21 +866,44 @@ runs:
             core.setOutput('errors', errors);
             core.setOutput('notices', notices);
             if (errors.length > 0) {
-              throw new Error("Errors occurred while validating: ${JSON.stringify(errors)}")
+              throw new Error(`Errors occurred while validating: ${JSON.stringify(errors)}`)
             }
           }
 
           await main();
 
+    # - name: Fetch SBOM for the repo if it is successful
+    #   if: ${{ success() }}
+    #   id: sbom-generator
+    #   uses: Viasat/vionix/actions/github/gh-actions-transitive-sbom@main
+    #   with:
+    #     token: ${{ inputs.github-dotcom-token }}
+    #     repository: ${{ steps.action-metadata.outputs.repository-owner }}/${{ steps.action-metadata.outputs.repository-name }}
+    #     target_action: ${{ steps.action-metadata.outputs.action-file-name }}
+
+    # - name: Show the SBOM markdown if available
+    #   if: ${{ success() }}
+    #   shell: bash
+    #   run: |
+    #     echo "Verifying if the SBOM generation worked"
+    #     echo '${{ steps.sbom-generator.outputs }}' | jq
+
+    #     if [ -d "${{ steps.sbom-generator.outputs.sbom-output-dir }}" ]; then
+    #       ls -la ${{ steps.sbom-generator.outputs.sbom-output-dir }}
+    #     fi
+
     - name: Handle verify issue form results success
       if: ${{ success() }}
       uses: actions/github-script@v6
+      env:
+        # : pass via env instead of inline '${{ }}' interpolation: notices may
+        # contain quotes/newlines that would break the generated javascript source.
+        NOTICES: ${{ steps.action-metadata.outputs.notices }}
       with:
         github-token: ${{ steps.authenticate.outputs.token }}
         script: |
-          const noticesRaw = '${{ steps.action-metadata.outputs.notices }}';
           let notices=[];
-          try { notices = JSON.parse(noticesRaw); } catch {}
+          try { notices = JSON.parse(process.env.NOTICES || '[]'); } catch {}
           if(Array.isArray(notices) && notices.length){
             const list = notices.map((n,i)=>`${i+1}. ${n}`).join("\n");
             const repoType = "${{ inputs.mirror-repo }}" === "true" ? "Mirror" : "Regular";
@@ -896,7 +944,7 @@ runs:
 
     - name: Add failure label to the Issue
       if: ${{ failure() }}
-      uses: octokit/request-action@v2.x
+      uses: octokit/request-action@v2.4.0
       env:
         GITHUB_TOKEN: ${{ steps.authenticate.outputs.token }}
       with:
@@ -920,7 +968,7 @@ runs:
     - name: Add valid repo label to the Issue
       if: ${{ inputs.team-mention == 'true' }}
       continue-on-error: true
-      uses: octokit/request-action@v2.x
+      uses: octokit/request-action@v2.4.0
       env:
         GITHUB_TOKEN: ${{ steps.authenticate.outputs.token }}
       with:

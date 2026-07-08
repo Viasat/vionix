@@ -229,7 +229,7 @@ jobs:
           git push origin :${{ env.VERIFICATION_BRANCH_NAME }} || true
 
       - name: Push the updates to the branch
-        uses: stefanzweifel/git-auto-commit-action@v5.1.0
+        uses: stefanzweifel/git-auto-commit-action@e348103e9026cc0eee72ae06630dbe30c8bf7a79 # v5.1.0
         id: github-commit
         env:
           GITHUB_TOKEN: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
@@ -301,7 +301,7 @@ jobs:
 
       - name: Wait until the PR ${{ steps.pullrequest.outputs.pr_number }} checks pass or fail
         if: steps.github-commit.outputs.changes_detected == 'true' && steps.pullrequest.outputs.created == 'true'
-        uses: <your-org>/wait-for-status-checks@main
+        uses: poseidon/wait-for-status-checks@main
         with:
           # The remote repo to verify the PR checks in the provided branch
           repository: ${{ env.VERIFY_REPO }}
@@ -384,7 +384,7 @@ jobs:
   #     - uses: technote-space/workflow-conclusion-action@v3.0.3
 
   #     - name: Slack Notification of successful build of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-  #       uses: wearerequired/slack-messaging-action@v3.0.0
+  #       uses: wearerequired/slack-messaging-action@b8d341605efb42cb7ca093a88faaffee59176928 # v3.0.0
   #       # Populated by technote-space-workflow-conclusion-action above
   #       # # neutral, success, skipped, cancelled, timed_out, action_required, failure
   #       if: ${{ env.WORKFLOW_CONCLUSION == 'success' }}
@@ -430,7 +430,7 @@ jobs:
   #           }
 
   #     - name: Slack Notification build failure of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-  #       uses: wearerequired/slack-messaging-action@v3.0.0
+  #       uses: wearerequired/slack-messaging-action@b8d341605efb42cb7ca093a88faaffee59176928 # v3.0.0
 
   #       # Populated by technote-space-workflow-conclusion-action above
   #       # # neutral, success, skipped, cancelled, timed_out, action_required, failure

@@ -106,6 +106,11 @@ runs:
         ticket=$(echo ${EXISTING_RECORD_JSON} | jq -r '.ticket')
         automation=$(echo ${EXISTING_RECORD_JSON} | jq -r '.automation')
         notifications=$(echo ${EXISTING_RECORD_JSON} | jq -r '.notifications')
+        # : plural risks map; each kind holds an array of accepted-risk messages
+        # ('exposed_dependabot' will be implemented later)
+        exposed_secrets_json=$(echo ${EXISTING_RECORD_JSON} | jq -c '.risks.exposed_secrets // []')
+        exposed_secrets_count=$(echo ${exposed_secrets_json} | jq -r 'length')
+        exposed_secrets_message=$(echo ${exposed_secrets_json} | jq -r '.[0] // empty')
 
         if [ "${marketplace}" == "" ]; then
           marketplace="Not published"
@@ -114,6 +119,24 @@ runs:
         ORG=$(echo "${upstream}" | awk -F'/' '{print $4}')
         REPO=$(echo "${upstream}" | awk -F'/' '{print $5}' | sed 's/\.git$//')
         TEAM_NAME=$(echo "${team}" | awk -F "/teams/" '{ print $2 }')
+
+        # : Supply Chain Risk assessment and Upstream State recorded from the mirroring process.
+        # Single exposed-secrets message for now: render risks.exposed_secrets[0] (more kinds/messages later).
+        if [ "${exposed_secrets_count}" -gt 0 ]; then
+          if [ -z "${exposed_secrets_message}" ]; then
+            exposed_secrets_message="The requester @${requester} reviewed the detections, marked them accordingly (e.g. *used in tests*), and **accepted the exposed secrets risks** via the \`Resolved Exposed Secrets\` label on the request ticket."
+          fi
+          RISK_STATEMENT="Chose GHAS Secrets Exposure"
+          UPSTREAM_STATE="🩸 Bled secrets from upstream"
+          RISK_SECTION="> [!WARNING]
+        > * GHAS secret-scanning push protection flagged exposed secrets in the upstream git history during the mirror sync (usually test fixtures).
+        > * ${exposed_secrets_message}
+        > * Review the allowed detections at ${{ github.server_url }}/${name}/security/secret-scanning"
+        else
+          RISK_STATEMENT="Clear GHAS Secrets Scan"
+          UPSTREAM_STATE="🍀 No exposed secrets identified"
+          RISK_SECTION="No GHAS secret-scanning push protection block occurred while mirroring the upstream repository."
+        fi
 
         if [ ! -d  ${{ github.sha }}/${{ inputs.output-dir }}/${ORG}/${REPO} ]; then
           mkdir -p ${{ github.sha }}/${{ inputs.output-dir }}/${ORG}/${REPO}
@@ -154,7 +177,17 @@ runs:
         | **:octocat: CODEOWNERS** | Ownership established for the team at [CODEOWNERS](/.github/CODEOWNERS) |
         | **🎫 Ticket** | ${ticket} |
         | **📣 Notifications** | ${notifications} |
+        | **🛡️ Supply Chain Risk** | ${RISK_STATEMENT} |
+        | **Upstream State** | ${UPSTREAM_STATE} |
         | **🔀 Automation** | ${automation} |
+        ---
+
+        ## 🛡️ Supply Chain Risk
+
+        **${RISK_STATEMENT}** — ${UPSTREAM_STATE}
+
+        ${RISK_SECTION}
+
         ---
         
         ## ⬆️ Description

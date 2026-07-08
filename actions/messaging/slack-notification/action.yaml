@@ -45,88 +45,201 @@ runs:
   using: composite
   steps:
 
-    - id: email_check
-      name: Received the payload as follows
-      shell: bash
-      run: |
-        echo '${{ inputs.payload }}'
-
-        if echo '${{ inputs.payload }}' | grep -q -E '[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+'; then
-          echo "contains_email=true" >> $GITHUB_OUTPUT
-
-        else
-          echo "contains_email=false" >> $GITHUB_OUTPUT
-        fi
+    - name: Detect email pattern in payload
+      id: email_check
+      uses: actions/github-script@v8
+      env:
+        PAYLOAD: ${{ inputs.payload }}
+      with:
+        script: |
+          const payload = process.env.PAYLOAD || "";
     
-    - id: fetch_emails
+          // Email-like regex (pragmatic, not RFC-perfect)
+          const emailRegex = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+    
+          const contains = emailRegex.test(payload);
+    
+          core.setOutput("contains_email", contains ? "true" : "false");
+    
+          // Optional: minimal logging only
+          core.info(`contains_email=${contains}`);
+        
+    - name: Fetch the list of emails
+      id: fetch_emails
       if: ${{ steps.email_check.outputs.contains_email == 'true' }}
-      name: Fetch the list of emails
-      shell: bash
-      run: |
-        TEXT=$(echo '${{ inputs.payload }}' | jq -c)
-        echo "TEST is '${TEXT}'"
-
-        EMAIL_LIST=$(echo $TEXT | grep -o -E '[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+' | tr '\n' ',' | sed 's/,$//')
-        echo "The list of emails in the message is ${EMAIL_LIST}"
-
-        echo "emailsList=${EMAIL_LIST}" >> $GITHUB_OUTPUT
-        echo "payloadSingleLine=${TEXT}" >> $GITHUB_OUTPUT
+      uses: actions/github-script@v8
+      env:
+        PAYLOAD: ${{ inputs.payload }}
+      with:
+        script: |
+          const payload = process.env.PAYLOAD || "";
+    
+          // 1) Produce a single-line representation similar to `jq -c`
+          let payloadSingleLine;
+          try {
+            // If it's valid JSON, compact it
+            const obj = JSON.parse(payload);
+            payloadSingleLine = JSON.stringify(obj);
+          } catch {
+            // If it's not JSON, collapse whitespace/newlines
+            payloadSingleLine = payload.replace(/\s+/g, " ").trim();
+          }
+    
+          // 2) Extract email-like patterns (global)
+          const emailRegex = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+          const matches = payloadSingleLine.match(emailRegex) || [];
+    
+          // 3) De-duplicate while preserving order
+          const seen = new Set();
+          const emails = [];
+          for (const e of matches) {
+            if (!seen.has(e)) {
+              seen.add(e);
+              emails.push(e);
+            }
+          }
+    
+          const emailsList = emails.join(",");
+    
+          core.info(`Found ${emails.length} email(s).`);
+          core.setOutput("emailsList", emailsList);
+          core.setOutput("payloadSingleLine", payloadSingleLine);
 
     - id: fetch_mentions
       name: Update the provided payload with mentions
       if: ${{ steps.email_check.outputs.contains_email == 'true' }}
-      shell: bash
-      run: |
-        USER_EMAILS="${{ steps.fetch_emails.outputs.emailsList }}"
-        UPDATED_PAYLOAD='${{ steps.fetch_emails.outputs.payloadSingleLine }}'
-        IFS=',' read -ra EMAIL_ARRAY <<< "$USER_EMAILS"
-
-        RESULT=[]
-
-        echo "result is empty with ${UPDATED_PAYLOAD}"
-
-        for EMAIL in "${EMAIL_ARRAY[@]}"; do
-          echo "Processing ${EMAIL}"
-          USER_INFO=$(curl -s -X POST https://slack.com/api/users.lookupByEmail \
-            -H "Content-Type: application/x-www-form-urlencoded" \
-            -H "Authorization: Bearer ${{ inputs.slackBotToken }}" \
-            -d "email=$EMAIL")
-          echo "Received the user info for ${EMAIL}: ${USER_INFO}"
-          USER_ID=$(echo "$USER_INFO" | jq -r '.user.id')
-          echo "Found the user id ${EMAIL}: ${USER_ID}"
-          EMAIL_USER_ID="{\"email\": \"$EMAIL\", \"userId\": \"$USER_ID\"}"
-          RESULT=$(echo $RESULT | jq ".+[${EMAIL_USER_ID}]")
-          UPDATED_PAYLOAD=$(echo "${UPDATED_PAYLOAD}" | sed "s/${EMAIL}/<@${USER_ID}>/g")          
-        done
-        
-        echo "User ID index: ${RESULT}"
-        echo "Updated payload: ${UPDATED_PAYLOAD}"
-
-        MENTIONS_LIST=$(echo $RESULT | jq -c '.')
-        echo "Found the mentions list ${MENTIONS_LIST}"
-        echo "mentionsByEmail=${MENTIONS_LIST}" >> $GITHUB_OUTPUT
-
-        echo "Updated the payload with mentions: '${UPDATED_PAYLOAD}'"
-        echo "payloadWithMentions=${UPDATED_PAYLOAD}" >> $GITHUB_OUTPUT
-
-        INVITE_USERS_API_PAYLOAD=$(echo ${MENTIONS_LIST} | jq -r '[.[].userId] | join(",")')
-        echo "Invite payload with user ids from the mentions list: '${INVITE_USERS_API_PAYLOAD}'"
-        echo "inviteUserIdsList=${INVITE_USERS_API_PAYLOAD}" >> $GITHUB_OUTPUT
+      uses: actions/github-script@v8
+      env:
+        USER_EMAILS: ${{ steps.fetch_emails.outputs.emailsList }}
+        UPDATED_PAYLOAD_IN: ${{ steps.fetch_emails.outputs.payloadSingleLine }}
+        SLACK_BOT_TOKEN: ${{ inputs.slackBotToken }}
+      with:
+        script: |
+          const userEmailsRaw = (process.env.USER_EMAILS || "").trim();
+          let updatedPayload = process.env.UPDATED_PAYLOAD_IN || "";
+          const slackToken = process.env.SLACK_BOT_TOKEN || "";
+    
+          if (!slackToken) {
+            core.setFailed("inputs.slackBotToken is empty.");
+            return;
+          }
+    
+          if (!userEmailsRaw) {
+            core.info("No emails found; nothing to mention.");
+            core.setOutput("mentionsByEmail", "[]");
+            core.setOutput("payloadWithMentions", updatedPayload);
+            core.setOutput("inviteUserIdsList", "");
+            return;
+          }
+    
+          const emails = userEmailsRaw.split(",").map(s => s.trim()).filter(Boolean);
+    
+          // Helpers
+          function escapeRegExp(str) {
+            return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          }
+    
+          async function lookupSlackUserIdByEmail(email) {
+            const body = new URLSearchParams({ email });
+    
+            const res = await fetch("https://slack.com/api/users.lookupByEmail", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Authorization": `Bearer ${slackToken}`,
+              },
+              body,
+            });
+    
+            const data = await res.json().catch(() => null);
+    
+            if (!res.ok) {
+              throw new Error(`Slack API HTTP ${res.status} for ${email}`);
+            }
+            if (!data || data.ok !== true) {
+              const err = data?.error ? ` (${data.error})` : "";
+              throw new Error(`Slack lookupByEmail failed for ${email}${err}`);
+            }
+    
+            const userId = data?.user?.id;
+            if (!userId) {
+              throw new Error(`Slack response missing user.id for ${email}`);
+            }
+            return userId;
+          }
+    
+          const mentions = [];
+          const userIds = [];
+    
+          core.info(`Processing ${emails.length} email(s) for Slack mentions...`);
+    
+          for (const email of emails) {
+            core.info(`Looking up Slack user for ${email}...`);
+            try {
+              const userId = await lookupSlackUserIdByEmail(email);
+              core.info(`Resolved ${email} -> ${userId}`);
+    
+              mentions.push({ email, userId });
+              userIds.push(userId);
+    
+              // Replace all occurrences of the email (escape regex metacharacters)
+              const re = new RegExp(escapeRegExp(email), "g");
+              updatedPayload = updatedPayload.replace(re, `<@${userId}>`);
+            } catch (e) {
+              // Decide whether you want to fail hard or keep going.
+              // This keeps going and records an empty userId, but logs clearly.
+              core.warning(`Failed to resolve ${email}: ${e.message}`);
+              mentions.push({ email, userId: "" });
+            }
+          }
+    
+          const mentionsByEmail = JSON.stringify(mentions);
+          const inviteUserIdsList = userIds.filter(Boolean).join(",");
+    
+          core.info(`mentionsByEmail=${mentionsByEmail}`);
+          core.info(`inviteUserIdsList=${inviteUserIdsList}`);
+    
+          core.setOutput("mentionsByEmail", mentionsByEmail);
+          core.setOutput("payloadWithMentions", updatedPayload);
+          core.setOutput("inviteUserIdsList", inviteUserIdsList);
 
     - id: payload_type
-      shell: bash
       name: Return the correct response
-      run: |
-        if [ "${{ steps.email_check.outputs.contains_email }}" == "true" ]; then
-          echo "The request payload contains emails"
-          MESSAGES_OUTPUT=$( echo '${{ steps.fetch_mentions.outputs.payloadWithMentions }}' | jq -c )
-
-        else
-          echo "The request payload doesn't contain emails"
-          MESSAGES_OUTPUT=$( echo '${{ inputs.payload }}' | jq -c )
-        fi
-        echo "message=${MESSAGES_OUTPUT}" >> $GITHUB_OUTPUT
-
+      uses: actions/github-script@v8
+      env:
+        CONTAINS_EMAIL: ${{ steps.email_check.outputs.contains_email }}
+        PAYLOAD_WITH_MENTIONS: ${{ steps.fetch_mentions.outputs.payloadWithMentions }}
+        ORIGINAL_PAYLOAD: ${{ inputs.payload }}
+      with:
+        script: |
+          const containsEmail = process.env.CONTAINS_EMAIL === "true";
+    
+          let sourcePayload = containsEmail
+            ? process.env.PAYLOAD_WITH_MENTIONS || ""
+            : process.env.ORIGINAL_PAYLOAD || "";
+    
+          if (!sourcePayload.trim()) {
+            core.setFailed("Selected payload is empty.");
+            return;
+          }
+    
+          core.info(
+            containsEmail
+              ? "The request payload contains emails"
+              : "The request payload doesn't contain emails"
+          );
+    
+          // Normalize to a single-line JSON string (jq -c equivalent)
+          let message;
+          try {
+            const obj = JSON.parse(sourcePayload);
+            message = JSON.stringify(obj);
+          } catch {
+            // If not valid JSON, collapse whitespace as a safe fallback
+            message = sourcePayload.replace(/\s+/g, " ").trim();
+          }
+    
+          core.setOutput("message", message);
 
     - id: message
       if: ${{ inputs.messageId == '' }}

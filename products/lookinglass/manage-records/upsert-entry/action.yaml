@@ -61,6 +61,15 @@ inputs:
     description: The automation URL to record that executed the automation
     required: false
     default: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  supply-chain-risk:
+    description: |
+      : the supply chain risk recorded for the mirror: 'none' or 'exposed-secrets'.
+      When 'exposed-secrets', the record's 'risks.exposed_secrets' array receives a single
+      accepted-risk message; 'risks.exposed_dependabot' stays [] (implemented later).
+      Defaults to 'exposed-secrets' when the requester accepted the GHAS secret-scanning
+      push protection detections via the 'Resolved Exposed Secrets' label on the issue.
+    required: false
+    default: ${{ contains(github.event.issue.labels.*.name, 'Resolved Exposed Secrets') && 'exposed-secrets' || 'none' }}
   slack-domain:
     description: The slack server to send notifications to
     default: viasat.slack.com
@@ -135,6 +144,9 @@ runs:
           #  ticket: https://server/org/repo/issue/423
           #  automation: automation-url
           #  notifications: slack-url
+          #  risks:
+          #    exposed_secrets: [accepted-risk-messages]
+          #    exposed_dependabot: [implemented-later]
         '
         fi
         echo "Current records file initialized"
@@ -144,9 +156,11 @@ runs:
     - name: Upsert the record to ${{ inputs.record-file-name }}
       id: operation
       if: inputs.action == 'upsert'
-      shell: bash
-      working-directory: ${{ github.sha }}
+      uses: actions/github-script@v8
       env:
+        WORKDIR: ${{ github.sha }}
+        RECORD_FILE: ${{ inputs.record-file-name }}
+    
         MIRROR_NAME: ${{ inputs.repository-owner }}/${{ inputs.repository-name }}
         UPSTREAM_URL: ${{ inputs.repository-url }}
         REQUESTER_USERNAME: ${{ inputs.requester-username }}
@@ -158,29 +172,114 @@ runs:
         AUTOMATION_URL: ${{ inputs.automation-url }}
         REPO_REASONS_JSON: ${{ inputs.repository-reasons-json }}
         PRIMARY_USECASE: ${{ inputs.repository-usecase }}
-      run: |
-        export CURRENT_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        EXISTING_RECORD=$(yq e '.mirrors[] | select(.name == env(MIRROR_NAME))' ${{ inputs.record-file-name }})
-        if [ -n "$EXISTING_RECORD" ]; then
-          yq e 'del(.mirrors[] | select(.name == env(MIRROR_NAME)))' -i ${{ inputs.record-file-name }}
-        fi
+        SUPPLY_CHAIN_RISK: ${{ inputs.supply-chain-risk }}
+      with:
+        script: |
+          const { execFileSync } = require('child_process');
+          const fs = require('fs');
+          const path = require('path');
+    
+          function execYq(args, opts = {}) {
+            try {
+              return execFileSync('yq', args, { encoding: 'utf8', ...opts });
+            } catch (e) {
+              const stderr = e?.stderr ? String(e.stderr) : '';
+              const stdout = e?.stdout ? String(e.stdout) : '';
+              throw new Error(
+                [
+                  `yq failed: yq ${args.map(a => JSON.stringify(a)).join(' ')}`,
+                  stderr && `stderr:\n${stderr}`,
+                  stdout && `stdout:\n${stdout}`,
+                ].filter(Boolean).join('\n')
+              );
+            }
+          }
+    
+          const workdir = process.env.WORKDIR || process.cwd();
+          const recordFile = process.env.RECORD_FILE;
+          if (!recordFile) throw new Error('RECORD_FILE env var is required');
+    
+          const recordPath = path.join(workdir, recordFile);
+    
+          // Match bash: date -u +"%Y-%m-%dT%H:%M:%SZ"
+          const currentTime = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    
+          // Parse reasons JSON (array expected)
+          const reasonsRaw = process.env.REPO_REASONS_JSON ?? '[]';
+          let reasonsParsed;
+          try {
+            reasonsParsed = JSON.parse(reasonsRaw);
+          } catch (e) {
+            throw new Error(`REPO_REASONS_JSON must be valid JSON. Got: ${reasonsRaw}`);
+          }
+    
+          // Build the record in JS (handles multiline justification safely)
+          const createdRecord = {
+            name: process.env.MIRROR_NAME ?? '',
+            upstream: process.env.UPSTREAM_URL ?? '',
+            requester: process.env.REQUESTER_USERNAME ?? '',
+            justification: process.env.REQUESTER_JUSTIFICATION ?? '',
+            team: process.env.REPOSITORY_TEAM ?? '',
+            since: currentTime,
+            marketplace: process.env.ACTION_MARKETPLACE_URL ?? '',
+            verified: process.env.ACTION_VERIFIED ?? '',
+            usecase: process.env.PRIMARY_USECASE ?? '',
+            reasons: reasonsParsed,
+            ticket: process.env.REQUESTER_TICKET ?? '',
+            automation: process.env.AUTOMATION_URL ?? '',
+            // : supply chain risks of the mirror, one array of accepted-risk
+            // messages per risk kind ('exposed_dependabot' will be implemented later)
+            risks: {
+              exposed_secrets: (process.env.SUPPLY_CHAIN_RISK || 'none') === 'exposed-secrets'
+                ? [`Accepted by @${process.env.REQUESTER_USERNAME || 'the requester'} via the 'Resolved Exposed Secrets' label`]
+                : [],
+              exposed_dependabot: [],
+            },
+          };
+    
+          // Write record JSON to a temp file, then let yq load it.
+          // This avoids passing multiline strings via strenv() in an inline yq expression.
+          const tmpRecordJsonPath = path.join(workdir, 'record.tmp.json');
+          fs.writeFileSync(tmpRecordJsonPath, JSON.stringify(createdRecord, null, 2), 'utf8');
+    
+          // Ensure mirrors exists
+          execYq(['e', '.mirrors = (.mirrors // [])', '-i', recordPath]);
+    
+          // Delete existing by name
+          // (name is safe to pass via env; it's single-line)
+          const yqEnv = { ...process.env, MIRROR_NAME: createdRecord.name };
+          execYq(['e', 'del(.mirrors[] | select(.name == env(MIRROR_NAME)))', '-i', recordPath], { env: yqEnv });
+    
+          // Convert the JSON record to pretty BLOCK-style YAML before loading it: load()
+          // keeps the source node style, so loading the .json directly appends the record
+          // as a single-line JSON flow map (and every later yq edit preserves that style).
+          // The -P -oy re-quote keeps type-ambiguous strings (e.g. "false") quoted, so the
+          // data is unchanged — the record just lands as a proper multi-line YAML entry.
+          const tmpRecordYamlPath = path.join(workdir, 'record.tmp.yaml');
+          fs.writeFileSync(tmpRecordYamlPath, execYq(['-P', '-oy', tmpRecordJsonPath]), 'utf8');
+    
+          // Append loaded record and sort
+          // load("file") reads JSON/YAML and returns a node; we then append it.
+          const appendExpr = `.mirrors += [load("${tmpRecordYamlPath.replace(/\\/g, "\\\\")}")]`;
+          execYq(['e', appendExpr, '-i', recordPath]);
+    
+          execYq(['e', '.mirrors |= sort_by(.name)', '-i', recordPath]);
+    
+          // Output safely
+          core.setOutput('record_json', JSON.stringify(createdRecord));
+    
+          // Summary: pretty YAML for the record (the same block YAML that was appended;
+          // note plain 'yq -P file.json' now outputs JSON by default, hence the temp yaml)
+          const prettyYaml = fs.readFileSync(tmpRecordYamlPath, 'utf8');
+          await core.summary
+            .addHeading('🎬 Record Created', 1)
+            .addRaw(`* Created record for ${createdRecord.name}\n`)
+            .addCodeBlock(prettyYaml.trimEnd(), 'yaml')
+            .write();
+    
+          fs.unlinkSync(tmpRecordJsonPath);
+          fs.unlinkSync(tmpRecordYamlPath);
 
-        # Insert the record
-        yq e '.mirrors += [{"name": strenv(MIRROR_NAME), "upstream": strenv(UPSTREAM_URL), "requester": strenv(REQUESTER_USERNAME), "justification": strenv(REQUESTER_JUSTIFICATION), "team": strenv(REPOSITORY_TEAM), "since": strenv(CURRENT_TIME), "marketplace": strenv(ACTION_MARKETPLACE_URL), "verified": strenv(ACTION_VERIFIED), "usecase": strenv(PRIMARY_USECASE), "reasons": env(REPO_REASONS_JSON), "ticket": strenv(REQUESTER_TICKET), "automation": strenv(AUTOMATION_URL)}]' -i ${{ inputs.record-file-name }}
-
-        # Sort the mirror records by name
-        yq e '.mirrors |= sort_by(.name)' -i ${{ inputs.record-file-name }}
-
-        RECORD=$(yq -n -oj --expression '{"name": strenv(MIRROR_NAME), "upstream": strenv(UPSTREAM_URL), "requester": strenv(REQUESTER_USERNAME), "justification": strenv(REQUESTER_JUSTIFICATION), "team": strenv(REPOSITORY_TEAM), "since": strenv(CURRENT_TIME), "marketplace": strenv(ACTION_MARKETPLACE_URL), "verified": strenv(ACTION_VERIFIED), "usecase": strenv(PRIMARY_USECASE), "reasons": env(REPO_REASONS_JSON), "ticket": strenv(REQUESTER_TICKET), "automation": strenv(AUTOMATION_URL)}' | jq -c)
-        echo ${RECORD} > rec.json
-        echo "Created Record Json: ${RECORD}"
-        echo "record_json=${RECORD}" >> $GITHUB_OUTPUT
-        echo "# 🎬 Record Created" >> $GITHUB_STEP_SUMMARY
-        echo "* Created record for ${{ inputs.repository-owner }}/${{ inputs.repository-name }}" >> $GITHUB_STEP_SUMMARY
-        echo '```yaml' >> $GITHUB_STEP_SUMMARY
-        cat rec.json | yq -P >> $GITHUB_STEP_SUMMARY
-        echo '```' >> $GITHUB_STEP_SUMMARY
-        rm -f rec.json
 
     - name: Slack the channel about the new mirror
       id: new-mirror-slack-thread
@@ -208,6 +307,16 @@ runs:
       uses: Viasat/vionix/products/lookinglass/manage-docs/refresh-index@main
       with:
         record-file-name: ${{ inputs.record-file-name }}
+
+    # This is not supported by https://github.com/stefanzweifel/git-auto-commit-action?tab=readme-ov-file#limitations--gotchas
+    # - name: Fetching latest commit before committing
+    #   shell: bash
+    #   working-directory: ${{ github.sha }}
+    #   if: inputs.action == 'upsert'
+    #   run: |
+    #     echo "Fetching latest for concurrent support"
+    #     git fetch
+    #     git rebase origin/main
 
     - name: Create commit message with details
       id: commit-message

@@ -1,0 +1,97 @@
+name: ai-llm-pr-review
+description: Reviews a PR with the Harmony PR review bot
+
+inputs:
+  audience:
+    description: OIDC audience for GitHub ID token exchange
+    required: false
+    default: <api-host>
+
+  token_url:
+    description: Apigee OAuth token endpoint
+    required: false
+    default: https://<api-host>/oauth/token
+
+  visible:
+    description: Whether to print the returned access token in logs
+    required: false
+    default: "false"
+
+  pr_url:
+    description: Pull request URL
+    required: true
+
+  github-token:
+    description: GitHub token used by the review bot
+    required: true
+
+  model_url:
+    description: LLM model URL. Defaults to current Vertex AI-compatible endpoint
+    required: false
+    #default: https://<api-host>/v1/llms/thirdeye2
+
+  modify_previous:
+    description: Whether to update previous bot comment instead of creating new ones
+    required: false
+    default: "true"
+
+  post_reviews:
+    description: Whether to post reviews to the PR
+    required: false
+    default: "true"
+
+  task_definition:
+    description: Custom task definition for the review bot
+    required: false
+    default: ""
+
+  ignore_list:
+    description: Comma-separated list of files/patterns to ignore
+    required: false
+    default: "*lock.json"
+
+  max_tokens:
+    description: Maximum number of tokens to send to the model
+    required: false
+    default: "32000"
+
+outputs:
+  access_token:
+    description: Exchanged Apigee access token
+    value: ${{ steps.auth.outputs.access_token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Exchange GitHub OIDC token for Apigee token
+      id: apigee
+      uses: Viasat/vionix/actions/oauth/apigee@main
+      with:
+        audience: <api-host>
+        token_url: https://<api-host>/oauth/token
+        visible: "false"
+
+    - name: Perform LLM based automated review
+      if: inputs.model_url != ''
+      uses: Viasat/vionix/actions/ai/llm/pr-review-bot@main
+      with:
+        pr_url: ${{ inputs.pr_url }}
+        github_token: ${{ inputs.github-token }}
+        access_token: ${{ steps.apigee.outputs.access_token }}
+        model_url: ${{ inputs.model_url }}
+        modify_previous: ${{ inputs.modify_previous }}
+        task_definition: ${{ inputs.task_definition }}
+        ignore_list: ${{ inputs.ignore_list }}
+        max_tokens: ${{ inputs.max_tokens }}
+
+    - name: Perform LLM based automated review using the default model
+      if: inputs.model_url == ''
+      uses: Viasat/vionix/actions/ai/llm/pr-review-bot@main
+      with:
+        pr_url: ${{ inputs.pr_url }}
+        github_token: ${{ inputs.github_token }}
+        access_token: ${{ steps.apigee.outputs.access_token }}
+        modify_previous: ${{ inputs.modify_previous }}
+        task_definition: ${{ inputs.task_definition }}
+        ignore_list: ${{ inputs.ignore_list }}
+        max_tokens: ${{ inputs.max_tokens }}

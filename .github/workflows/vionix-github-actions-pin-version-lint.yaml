@@ -1,0 +1,57 @@
+name: 🚨 vionix-github-actions-pin-version-lint 
+run-name: 🚨 lint gh sha pinning at ${{ github.repository }}@${{ github.head_ref }}:${{ github.event.pull_request.head.sha }}
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths:
+      - '.github/**'
+      - 'actions/**'
+      - 'products/**'
+jobs:
+  lint-action-version:
+    name: 🚨 lint-action-version
+    permissions:
+      contents: write        # push commits to the repo with SHA pinning findings
+      pull-requests: write   # for PR reviews/comments
+      checks: write          # for GitHub Checks reporter
+      issues: write          # (optional) if using issue comments reporter
+      id-token: write        # For the fetch of github token from Viasat vault
+
+    # The job will list the files changed from the PR, lint those files and use Reviewdog to apply 
+    # the suggested github SHA versions For examples, the suggested interface will ask users in the
+    # PR comments to make the SHA Pinning, which can be directly committed from the PR itself!
+    #      
+    #      myorg/myrepo@v1.2.3 ------>>>>> myorg/myrepo@2f9930d0d0d309e20d02e092092e209 # v1.2.3
+    # 
+    uses: Viasat/vionix/.github/workflows/github-actions-pin-version-setting-linter.yaml@main
+    secrets: inherit
+    with:
+      # The name of the runner to run this at
+      github-actions-runner: code-scanning
+
+      # Exclude the vionix library itself as we need the latest, as there's toooo many to handle for now
+      ignore-owners: vionix
+
+      # Strict pinning forces the policy from github to be fulfilled: it scans EVERYTHING. For PRs this is not needed
+      use-strict-pinning: "false"
+
+      # IF you don't want to commit one by one and have a long list, then use current file changed and auto-commit to the PR
+      gha-auto-commit: true
+
+      # A set of dirs to exclude from the lint query, even if in a PR it is filtered by the files changed
+      # ignore-dirs: actions,products
+
+      # Filter to select which files to evaluate... Details to "only-pr-changed-files" or "any-after-ignored" to do all it can find
+      # NOTE: when using "any-after-ignored", the Github Suggested Changes in PRs will NOT report if there are more than 50 entries. 
+      # filter-by: only-pr-changed-files (default)
+
+      # Fail the PR and ask the user to review, or bypass it without failing
+      # fail-on-error: true
+
+      # If it's to also pin the timeout settings on github actions
+      # gha-fix-include-timeout: false
+

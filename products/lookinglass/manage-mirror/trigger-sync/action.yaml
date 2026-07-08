@@ -1,0 +1,57 @@
+name: upsert the github instance
+description: This is to manage the repos.txt records
+inputs:
+  github-token:
+    description: The token to be used to clone the repo
+    required: true
+  mirror-repository:
+    description: The Mirror repository
+    required: true
+  current-repository:
+    description: The name of the current repository
+    required: true
+  current-sync-workflow:
+    description: The name of the current repository
+    required: false
+    default: vionix-lookinglass-issueops-sync.yaml
+outputs:
+  upstream-org: 
+    description: 'The upstream org name used'
+    value: ${{ steps.codeowners-metadata.outputs.upstream-org }}
+  upstream-repo:
+    description: 'The upstream repo name used'
+    value: ${{ steps.codeowners-metadata.outputs.upstream-repo }}
+  github-team-name:
+    description: 'The github team used for the path production'
+    value: ${{ steps.codeowners-metadata.outputs.github-team-name }}
+  path-dir-owned:
+    description: 'The path of the code protected by the admin team'
+    value: ${{ steps.codeowners-metadata.outputs.path-dir-owned }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        token: ${{ inputs.github-token }}
+        fetch-depth: 0
+        repository: ${{ inputs.mirror-repository }}
+        path: new-mirror-sync
+
+    - name: Get the latest tag
+      id: get_tag
+      shell: bash
+      working-directory: new-mirror-sync
+      run: |
+        git fetch --tags
+        latest_tag=$(git tag --sort=-creatordate | head -n1)
+        git push origin :${latest_tag}
+        echo "Removed the latest tag to trigger a sync"
+        echo "* Requesting the sync of the latest tag '${latest_tag}' for users in slack/docs" >> $GITHUB_STEP_SUMMARY
+
+    - name: Dispatch a sync of all repos to capture the latest tag so that users can see it
+      uses: benc-uk/workflow-dispatch@v1.2.4
+      with:
+        inputs: '{}'
+        token: ${{ inputs.github-token }}
+        repo: ${{ inputs.current-repository }}
+        workflow: ${{ inputs.current-sync-workflow }}

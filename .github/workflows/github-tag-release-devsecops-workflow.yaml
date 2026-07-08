@@ -1,11 +1,8 @@
 ####
 #### Author: Marcello DeSales (@mdesales)
 ####
-# Builds and Pushes a Docker Image to Viasat's Artifactory Docker Registry
-# https://www.freecodecamp.org/news/a-lightweight-tool-agnostic-ci-cd-flow-with-github-actions/
-# Base Workflow: https://<git-host>/Viasat/devsecops-client-runtime-blackduck/blob/master/.github/workflows/devsecops-python.yaml
-
-name: create-github-tagged-release
+# Creates a tag for a release based on the repo's information, informing the provided slack channel
+# name: create-github-tagged-release
 
 on:
   # Manual workflow execution
@@ -19,7 +16,7 @@ on:
         required: false
         type: string
         # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
-        default: devsecops
+        default: vionix
 
       slack-channel-id:
         description: "The id of the slack channel to send messages to"
@@ -107,7 +104,7 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
 
       - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
@@ -183,7 +180,7 @@ jobs:
 
       - name: Fetch Latest Release information
         id: latest_release
-        uses: octokit/request-action@v2.x
+        uses: octokit/request-action@dad4362715b7fb2ddedf9772c8670824af564f0d # v2.4.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
         # Since this action might fail with 404 when there's no releases, we just allow the workflow continue its execution
@@ -270,7 +267,7 @@ jobs:
 
       - name: Generated release notes
         id: release_notes
-        uses: octokit/request-action@v2.x
+        uses: octokit/request-action@dad4362715b7fb2ddedf9772c8670824af564f0d # v2.4.0
         # Since this action might fail with 404 when there's no releases, we just allow the workflow continue its execution
         continue-on-error: true
         env:
@@ -296,7 +293,7 @@ jobs:
 
       - name: Create Release tag
         id: create_release
-        uses: octokit/request-action@v2.x
+        uses: octokit/request-action@dad4362715b7fb2ddedf9772c8670824af564f0d # v2.4.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
         with:
@@ -306,7 +303,7 @@ jobs:
       # https://stackoverflow.com/questions/59175332/using-output-from-a-previous-job-in-a-new-one-in-a-github-action/70900405#70900405
       - name: Slack Notification of Starting Container DevSecOps of https://<git-host>/${{ github.repository }}@${{github.sha}}#${{needs.code.outputs.githubActionRunId}}
         id: slack # IMPORTANT: Reference this step ID value in future Slack steps.
-        uses: wearerequired/slack-messaging-action@v3.0.0
+        uses: wearerequired/slack-messaging-action@b8d341605efb42cb7ca093a88faaffee59176928 # v3.0.0
         with:
           bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
           channel_id: ${{ secrets.SLACK_CHANNEL_AUTOMATION_ID }}

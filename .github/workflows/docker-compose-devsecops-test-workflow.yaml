@@ -4,8 +4,8 @@
 # Executes dockerized tests and linting for a project
 # https://www.freecodecamp.org/news/a-lightweight-tool-agnostic-ci-cd-flow-with-github-actions/
 # Base Workflow: https://<git-host>/Viasat/devsecops-client-runtime-blackduck/blob/master/.github/workflows/devsecops-python.yaml
-
-name: docker-image-devsecops-test
+# Do not use name in shared workflows
+#name: docker-image-devsecops-test
 
 on:
   # Manual workflow execution
@@ -20,7 +20,7 @@ on:
         required: false
         type: string
         # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
-        default: devsecops
+        default: vionix
 
       docker-compose-lint:
         description: "Whether to run the lint service of the given docker compose file"
@@ -202,69 +202,15 @@ jobs:
           echo "Inputs=${{ toJSON(inputs) }}"
 
       - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
-      # Write directly to GITHUB_ENV so that all steps have access to the same values
-      # https://docs.github.com/en/actions/learn-github-actions/environment-variables#passing-values-between-steps-and-jobs-in-a-workflow
-      - name: Set default envs from for tags and names
-        run: |
-          env
-          ls -la ../
-          echo "DEFAULT_DOCKER_IMAGE_VERSION=${GITHUB_SHA}" >> $GITHUB_ENV
-          # The repo name only without refs
-          # https://stackoverflow.com/questions/13570327/how-to-delete-a-substring-using-shell-script/46104342#46104342
-          REMOVE="refs/heads/"
-          BRANCH_TAG=${GITHUB_REF/$REMOVE/}
-          REMOVE="refs/tags/"
-          BRANCH_TAG=${GITHUB_REF/$REMOVE/}
-          echo "BRANCH_TAG=${BRANCH_TAG}" >> $GITHUB_ENV
-          # Remove the / from topic branches for versions, etc:
-          BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG} | sed -e 's/\//-/g')
-          BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG_FOR_VERSION} | sed -e 's/#/-/g')
-          echo "BRANCH_TAG_FOR_VERSION=${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-          # The branch and sha together makes it easier to find
-          GIT_SHORT_SHA=${GITHUB_SHA:0:7}
-          echo "GIT_SHORT_SHA=${GIT_SHORT_SHA}" >> $GITHUB_ENV
-          echo "BRANCH_SHA_TAG=${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-          echo "NEXT_PUBLIC_APP_VERSION=${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-          # For twistcli
-          echo "BUILD_JOB_NAME=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> $GITHUB_ENV
-          echo "BUILD_JOB_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> $GITHUB_ENV
-          # https://stackoverflow.com/questions/60942067/get-current-date-and-time-in-github-workflows/60942437#60942437
-          BUILD_DATE_TIME=$(date +'%Y-%m-%d %H:%m:%S %Z')
-          echo "BUILD_DATE_TIME=${BUILD_DATE_TIME}" >> $GITHUB_ENV
-          JOB_TIMESTAMP=$(date +%s)
-          echo "JOB_TIMESTAMP=${JOB_TIMESTAMP}" >> $GITHUB_ENV
-          # https://git-scm.com/docs/git-show
-          COMMITTER_NAME=$(git --no-pager show -s --format="%an")
-          echo "COMMITTER_NAME=${COMMITTER_NAME}" >> $GITHUB_ENV
-          COMMITTER_EMAIL=$(git --no-pager show -s --format="%ae")
-          echo "COMMITTER_EMAIL=${COMMITTER_EMAIL}" >> $GITHUB_ENV
-          env
       - name: Setting values
         id: set_base_values
-        run: |
-          # The below outputs a JSON array of check tasks for each subproject
-          #  and uses GitHub Actions magic to set an output
-          #  variable https://www.cynkra.com/blog/2020-12-23-dynamic-gha/
-          # https://github.community/t/sharing-a-variable-between-jobs/16967/14
-          echo "githubActionJobName=$BUILD_JOB_NAME" >> $GITHUB_OUTPUT
-          echo "githubActionJobUrl=$BUILD_JOB_URL" >> $GITHUB_OUTPUT
-          echo "githubActionRunId=$GITHUB_RUN_ID" >> $GITHUB_OUTPUT
-          echo "dockerContextPath=${{ inputs.docker-compose-test-context }}" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageVersion=$DEFAULT_DOCKER_IMAGE_VERSION" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageBranchTag=$BRANCH_TAG" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageBranchTagForVersion=$BRANCH_TAG_FOR_VERSION" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageBranchShaTag=$BRANCH_SHA_TAG" >> $GITHUB_OUTPUT
-          echo "gitShortSha=$GIT_SHORT_SHA" >> $GITHUB_OUTPUT
-          echo "buildDateTime=$BUILD_DATE_TIME" >> $GITHUB_OUTPUT
-          echo "jobStartTimestamp=$JOB_TIMESTAMP" >> $GITHUB_OUTPUT
-          echo "committerName=$COMMITTER_NAME" >> $GITHUB_OUTPUT
-          echo "committerEmail=$COMMITTER_EMAIL" >> $GITHUB_OUTPUT
-          echo "githubOrg=$GITHUB_REPOSITORY_OWNER" >> $GITHUB_OUTPUT
-          echo "gitopsDeployVersion=$NEXT_PUBLIC_APP_VERSION" >> $GITHUB_OUTPUT
+        uses: Viasat/vionix/actions/platform/core/set-base-values@main
+        with:
+          docker-context-path: ${{ inputs.docker-compose-test-context }}
 
   lint:
     name: 🧹 lint
@@ -283,7 +229,7 @@ jobs:
     steps:
 
       - name: Checkout Current Repository
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           path: .
 
@@ -291,7 +237,7 @@ jobs:
         run: mkdir ./platform-actions
 
       - name: Checkout deploy repository for all ENVs if the workflow is defined
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: Viasat/vionix
           ref: ${{ inputs.github-problem-matchers-ref }}
@@ -369,7 +315,7 @@ jobs:
       TEST_GITHUB_APP_PRIVATE_KEY: '${{ secrets.TEST_GITHUB_APP_PRIVATE_KEY }}'
     steps:
       - name: Checkout Current Repository
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
 
@@ -422,7 +368,7 @@ jobs:
       # https://github.com/marketplace/actions/code-coverage-summary
       - name: Code Coverage Summary Report
         if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.codeCoverageFileExists == 'true' }}
-        uses: Viasat/irongut-CodeCoverageSummary-action@v1.3.0
+        uses: irongut/CodeCoverageSummary@51cc3a756ddcd398d447c044c02cb6aa83fdae95 # v1.3.0
         with:
           filename: ${{ inputs.docker-compose-test-report-coverage-file }}
           fail_below_min: ${{ inputs.test-coverage-report-fail-below-min }}
@@ -464,7 +410,7 @@ jobs:
           echo 'EOF' >> $GITHUB_OUTPUT
 
       - name: Add Coverage PR Comment
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@773744901bac0e8cbb5a0dc842800d45e9b2b405 # v2
         if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.codeCoverageFileExists == 'true' }}
         with:
           header: code-coverage
@@ -473,13 +419,13 @@ jobs:
 
       - name: Build test summary based on the file as the header
         if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
-        uses: Viasat/test-summary-action@v2
+        uses: test-summary/test-summary-action@31493c76ec9e7aa675f1585d3ed6f1da69269a86 # v2
         with:
           paths: ${{ inputs.docker-compose-test-report-file }}
           output: test-summary.md
 
       - name: Install python before we add in base image
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
         with:
           python-version: "3.12"
@@ -700,7 +646,7 @@ jobs:
 
       # PR comments for failures
       - name: Add Test summary PR Comment for failures and limits
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@773744901bac0e8cbb5a0dc842800d45e9b2b405 # v2
         if: ${{ env.HAS_LIMITS == 'true' && always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
         continue-on-error: true
         with:
@@ -709,7 +655,7 @@ jobs:
           path: junit-tests-summary-for-pr-complete.md
 
       - name: Add Test summary PR Comment for regular output without errors nor limit
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@773744901bac0e8cbb5a0dc842800d45e9b2b405 # v2
         if: ${{ env.HAS_LIMITS == 'false' && always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
         continue-on-error: true
         with:
@@ -718,7 +664,7 @@ jobs:
           path: junit-tests-summary-complete.md
 
       - name: Upload coverage report file # V4.x is currently not supported (Jan 2025)
-        uses: actions/upload-artifact@v3.2.1-node20
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.codeCoverageFileExists == 'true' }}
         with:
           name: coverage-results.xml
@@ -726,13 +672,13 @@ jobs:
       
       - name: Upload native coverage report, if any
         if: inputs.docker-compose-native-report-file != ''
-        uses: actions/upload-artifact@v3.2.1-node20
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         with:
           name: native-coverage-results
           path: ${{ inputs.docker-compose-native-report-file }}
 
       - name: Upload tests report file # V4.x is currently not supported (Jan 2025)
-        uses: actions/upload-artifact@v3.2.1-node20
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         if: ${{ always() && github.event_name == 'pull_request' && steps.test-values.outputs.testReportFileExists == 'true' }}
         with:
           name: test-results.xml
@@ -775,21 +721,21 @@ jobs:
 
       # Fetch the entire history as needed for reports in scm git
       - name: Fetch all commits from the repo
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0  # Sonarqube Shallow clones should be disabled for a better relevancy of analysis
 
       # Load the docker image built in previous job, which was uploaded to artifacts
       # https://github.com/docker/build-push-action/issues/225#issuecomment-727639184
       - name: Download report file from previous step
-        uses: actions/download-artifact@v3
+        uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3.0.2
         with:
           name: coverage-results.xml
           path: ${{ steps.current-job-info.outputs.testDir }}
 
       - name: Download native coverage report, if any
         if: inputs.docker-compose-native-report-file != ''
-        uses: actions/download-artifact@v3
+        uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3.0.2
         with:
           name: native-coverage-results
           path: build/reports
@@ -831,7 +777,7 @@ jobs:
       # Requires the setting of the environment variables
       # https://github.com/SonarSource/sonarqube-scan-action/releases/tag/v5.3.1
       - name: SonarQube Scan
-        uses: SonarSource/sonarqube-scan-action@v6.0.0
+        uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6.0.0
         if: ${{ env.HAS_TOKEN == 'true' && inputs.test-report-sonarqube-host != '' && inputs.test-report-sonarqube-args != '' }}
         env:
           SONAR_HOST_URL: ${{ inputs.test-report-sonarqube-host }}

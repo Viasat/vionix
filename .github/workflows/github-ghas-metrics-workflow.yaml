@@ -3,13 +3,14 @@
 ####
 # Create a workflow that shows metrics and specific info about the org repos onboarded to GHAS.
 # It will use the Onboarded GHAS app for the execution for customers
-name: github-ghas-metrics-workflow.yaml
+# Do not use the name on reusable workflows
+# name: github-ghas-metrics-workflow.yaml
 
 # Avoid multiple CI jobs to execute for multiple commits in a given branch
 # section #6: Saving Computation Time by Stopping Obsolete Workflows
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.local-repository }}
-  cancel-in-progress: true
+# concurrency:
+#  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.local-repository }}
+#  cancel-in-progress: true
 
 on:
   # Manual workflow execution
@@ -106,7 +107,7 @@ jobs:
 
       - name: Generate a token
         id: generate-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         with:
           app-id: ${{ env.GITHUB_APP_ID }}
           private-key: ${{ env.GITHUB_APP_KEY }}
@@ -142,7 +143,7 @@ jobs:
           output-format: ${{ inputs.ghas-report-output-format }}
 
       - name: Upload GHAS metrics report as artifact
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         with:
           name: ghas-metrics-report
           path: ${{ github.workspace }}/ghas-report.*

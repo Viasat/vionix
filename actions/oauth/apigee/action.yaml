@@ -1,0 +1,64 @@
+name: Apigee token exchange
+description: Exchange GitHub OIDC token for an Apigee access token
+####   This must be in the protocol
+####  permissions:
+####      id-token: write
+####
+inputs:
+  audience:
+    description: OIDC audience
+    required: true
+    # Any env url
+    default: <api-host>
+  token_url:
+    description: Apigee OAuth token endpoint
+    required: true
+    # https://dev.<api-host>/oauth/token, https://preprod.<api-host>/oauth/token, https://<api-host>/oauth/token
+  visible:
+    description: Whether to print the returned access token in logs
+    required: false
+    default: "false"
+
+outputs:
+  access_token:
+    description: Exchanged Apigee access token
+    value: ${{ steps.exchange.outputs.access_token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Exchange GitHub OIDC token for Apigee token
+      id: exchange
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        OIDC_TOKEN="$(
+          curl -sS \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${{ inputs.audience }}" \
+          | jq -r .value
+        )"
+
+        ACCESS_TOKEN="$(
+          curl -sS \
+            -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            -d subject_token="$OIDC_TOKEN" \
+            -d subject_token_type=urn:ietf:params:oauth:token-type:id_token \
+            "${{ inputs.token_url }}" \
+          | jq -r .access_token
+        )"
+
+        if [ -z "$ACCESS_TOKEN" ] || [ "$ACCESS_TOKEN" = "null" ]; then
+          echo "Failed to retrieve Apigee access token" >&2
+          exit 1
+        fi
+
+        echo "access_token=$ACCESS_TOKEN" >> "$GITHUB_OUTPUT"
+
+        if [ "${{ inputs.visible }}" = "true" ]; then
+          echo "access_token=$ACCESS_TOKEN"
+        else
+          echo "::add-mask::$ACCESS_TOKEN"
+          echo "Apigee access token retrieved successfully"
+        fi

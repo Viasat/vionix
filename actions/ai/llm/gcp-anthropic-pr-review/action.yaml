@@ -1,0 +1,314 @@
+name: ai-llm-pr-review-anthropic
+description: Reviews a PR using Anthropic Claude via Google Vertex AI (anthropics/claude-code-action)
+
+inputs:
+  # ── Google Vertex AI ────────────────────────────────────────────────────────
+  gcp-project-id:
+    description: GCP project ID hosting the Vertex AI endpoint
+    required: false
+    default: <gcp-project>
+
+  gcp-location:
+    description: Vertex AI location ID
+    required: false
+    default: us-east5
+
+  gcp-endpoint:
+    description: >-
+      Deprecated. Claude Code derives the correct Vertex AI endpoint from
+      CLOUD_ML_REGION unless ANTHROPIC_VERTEX_BASE_URL is explicitly needed for
+      a gateway.
+    required: false
+    default: aiplatform.googleapis.com
+
+  model-id:
+    description: Anthropic model ID on Vertex AI
+    required: false
+    default: claude-opus-4-6
+
+  claude-args:
+    description: Additional Claude Code CLI arguments to append after --model like claude Code flags such as --max-turns instead.
+    required: false
+    default: ""
+
+  show-full-output:
+    description: >-
+      Whether to show full Claude Code JSON output for debugging. This may expose
+      sensitive tool output in logs, so keep it false unless debugging a failure.
+    required: false
+    default: "false"
+
+  # ── GCP Auth (Workload Identity Federation or Service Account JSON) ──────────
+  gcp-credentials-json:
+    description: >-
+      Service account key JSON used for Google Cloud authentication. When set,
+      this takes precedence over Workload Identity Federation.
+    required: false
+    default: ""
+  gcp-workload-identity-provider:
+    description: >
+      Full WIF provider resource name, e.g.
+      projects/123456789/locations/global/workloadIdentityPools/my-pool/providers/my-provider
+    required: false
+
+  gcp-service-account:
+    description: >
+      GCP service account email to impersonate, e.g.
+      vertex-ai-caller@<gcp-project>.iam.gserviceaccount.com
+    required: false
+
+  # ── PR Review ────────────────────────────────────────────────────────────────
+  pr-url:
+    description: Pull request URL to review
+    required: true
+
+  github-token:
+    description: GitHub token used to post review comments
+    required: true
+
+  modify-previous:
+    description: Whether to update previous bot comment instead of creating new ones
+    required: false
+    default: "true"
+
+  post-reviews:
+    description: Whether to post reviews to the PR
+    required: false
+    default: "true"
+
+  task-definition:
+    description: Custom system prompt / task definition for the review bot
+    required: false
+    default: "You are an expert code reviewer. Review the following pull request diff and provide constructive, actionable feedback."
+
+  ignore-list:
+    description: Comma-separated list of files/patterns to ignore
+    required: false
+    default: "*lock.json"
+
+outputs:
+  execution-file:
+    value: ${{ steps.claude-review.outputs.execution_file }}
+  session-id:
+    value: ${{ steps.claude-review.outputs.session_id }}
+  structured-output:
+    value: ${{ steps.claude-review.outputs.structured_output }}
+  review-markdown:
+    value: ${{ steps.parse-claude-json.outputs.review_markdown }}
+  review-json:
+    value: ${{ steps.parse-claude-json.outputs.review_json }}
+  has-error:
+    value: ${{ steps.parse-claude-json.outputs.has_error }}
+  error-message:
+    value: ${{ steps.parse-claude-json.outputs.error_message }}
+  path:
+    value: ${{ steps.debug-path.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+
+    - name: Fetch all history and have .git locally for inspection 
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+    # ── 1. Authenticate to GCP ─────────────────────────────────────────────────
+    #       Exports Application Default Credentials for gcloud and Claude Code.
+    - name: Authenticate to Google Cloud with service account JSON
+      if: ${{ inputs.gcp-credentials-json != '' }}
+      id: gcp-auth-json
+      uses: google-github-actions/auth@v2
+      with:
+        credentials_json: ${{ inputs.gcp-credentials-json }}
+        project_id:       ${{ inputs.gcp-project-id }}
+
+    - name: Authenticate to Google Cloud with Workload Identity Federation
+      if: ${{ inputs.gcp-credentials-json == '' }}
+      id: gcp-auth-wif
+      uses: google-github-actions/auth@v2
+      with:
+        workload_identity_provider: ${{ inputs.gcp-workload-identity-provider }}
+        service_account:            ${{ inputs.gcp-service-account }}
+        project_id:                 ${{ inputs.gcp-project-id }}
+
+    # ── 2. Set up gcloud SDK ───────────────────────────────────────────────────
+    - name: Set up Cloud SDK
+      uses: google-github-actions/setup-gcloud@v2
+      with:
+        version: '>= 363.0.0'
+        project_id: ${{ inputs.gcp-project-id }}
+
+    # ── 3. PR Review via Claude on Vertex AI ───────────────────────────────────
+    #
+    - name: PR Review via Claude on Vertex AI
+      id: claude-review
+      uses: anthropics/claude-code-action@v1
+      env:
+        # Claude Code's Vertex SDK derives the correct base URL from CLOUD_ML_REGION:
+        #   us-east5 -> https://us-east5-aiplatform.googleapis.com/v1
+        #   global   -> https://aiplatform.googleapis.com/v1
+        # Do not set ANTHROPIC_VERTEX_BASE_URL to a full /v1/projects/... path.
+        CLAUDE_CODE_USE_VERTEX:      "1"
+        ANTHROPIC_VERTEX_PROJECT_ID:  ${{ inputs.gcp-project-id }}
+        CLOUD_ML_REGION:              ${{ inputs.gcp-location }}
+        ANTHROPIC_MODEL:              ${{ inputs.model-id }}
+        ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model-id }}
+        ANTHROPIC_CUSTOM_HEADERS:     ""
+      with:
+        use_vertex:         "true"
+        github_token:       ${{ inputs.github-token }}
+        use_sticky_comment: ${{ inputs.modify-previous }}
+        show_full_output:   ${{ inputs.show-full-output }}
+        prompt: |
+          ${{ inputs.task-definition }}
+
+          Pull Request: ${{ inputs.pr-url }}
+
+          Please review this PR. Focus on correctness, security, and maintainability.
+          Ignore the following file patterns: ${{ inputs.ignore-list }}
+        claude_args: |
+          --model ${{ inputs.model-id }}
+          ${{ inputs.claude-args }}
+
+    - name: Parse Claude execution output
+      id: parse-claude-json
+      uses: actions/github-script@v7
+      env:
+        EXEC_FILE: ${{ steps.claude-review.outputs.execution_file }}
+        SESSION_ID: ${{ steps.claude-review.outputs.session_id }}
+      with:
+        result-encoding: string
+        script: |
+          const fs = require('fs');
+
+          const execFile = process.env.EXEC_FILE || '';
+          const sessionIdFromOutput = process.env.SESSION_ID || 'N/A';
+
+          const setOut = (name, value) => core.setOutput(name, value ?? '');
+          const compact = (obj) => {
+            try { return JSON.stringify(obj); } catch { return '{}'; }
+          };
+
+          if (!execFile || !fs.existsSync(execFile)) {
+            const md = [
+              '## Claude PR Review',
+              '',
+              '❌ No execution output file was found.',
+              '',
+              `- session_id: ${sessionIdFromOutput}`
+            ].join('\n');
+
+            setOut('review_markdown', md);
+            setOut('review_json', '{}');
+            setOut('has_error', 'true');
+            setOut('error_message', 'No execution output file was found');
+            return;
+          }
+
+          let parsed;
+          try {
+            parsed = JSON.parse(fs.readFileSync(execFile, 'utf8'));
+          } catch (e) {
+            const msg = `Invalid JSON in execution output: ${e.message}`;
+            const md = [
+              '## Claude PR Review',
+              '',
+              '❌ Failed to parse execution output JSON.',
+              '',
+              `- error: ${msg}`,
+              `- session_id: ${sessionIdFromOutput}`,
+              `- execution_file: ${execFile}`
+            ].join('\n');
+
+            setOut('review_markdown', md);
+            setOut('review_json', '{}');
+            setOut('has_error', 'true');
+            setOut('error_message', msg);
+            return;
+          }
+
+          const events = Array.isArray(parsed) ? parsed : [parsed];
+          const resultEvt = [...events].reverse().find(e => e?.type === 'result') || null;
+          const assistantEvt = [...events].reverse().find(e => e?.type === 'assistant') || null;
+          const initEvt = events.find(e => e?.type === 'system' && e?.subtype === 'init') || null;
+
+          const sessionId =
+            resultEvt?.session_id ||
+            assistantEvt?.session_id ||
+            initEvt?.session_id ||
+            sessionIdFromOutput;
+
+          const isError = Boolean(resultEvt?.is_error || resultEvt?.api_error_status || assistantEvt?.error);
+          const apiStatus = resultEvt?.api_error_status ?? 'N/A';
+          const numTurns = resultEvt?.num_turns ?? 'N/A';
+          const durationMs = resultEvt?.duration_ms ?? 'N/A';
+
+          // Extract best body text
+          const assistantText = Array.isArray(assistantEvt?.message?.content)
+            ? assistantEvt.message.content
+                .filter(c => c?.type === 'text' && typeof c?.text === 'string')
+                .map(c => c.text)
+                .join('\n\n')
+            : '';
+
+          const resultTextCandidates = [
+            resultEvt?.review_markdown,
+            resultEvt?.markdown,
+            resultEvt?.result?.review_markdown,
+            resultEvt?.result?.markdown,
+            typeof resultEvt?.result === 'string' ? resultEvt.result : null,
+            resultEvt?.result?.output_text,
+            assistantText
+          ].filter(v => typeof v === 'string' && v.trim().length > 0);
+
+          const body = resultTextCandidates[0] || 'No textual review body was found in execution output.';
+          const errorMessage = isError ? body : '';
+
+          const header = isError ? '## Claude PR Review (Error)' : '## Claude PR Review';
+          const statusLine = isError ? '❌ Claude execution returned an error.' : '✅ Claude execution completed.';
+
+          const md = [
+            header,
+            '',
+            statusLine,
+            '',
+            body,
+            '',
+            '---',
+            `- session_id: ${sessionId}`,
+            `- is_error: ${String(isError)}`,
+            `- api_error_status: ${apiStatus}`,
+            `- num_turns: ${numTurns}`,
+            `- duration_ms: ${durationMs}`,
+            `- execution_file: ${execFile}`
+          ].join('\n');
+
+          setOut('review_markdown', md);
+          setOut('review_json', compact(parsed));
+          setOut('has_error', String(isError));
+          setOut('error_message', errorMessage);
+
+    - name: Validate parsed review output
+      uses: actions/github-script@v7
+      env:
+        REVIEW: ${{ steps.parse-claude-json.outputs.review_markdown }}
+      with:
+        script: |
+          const review = process.env.REVIEW || '';
+          if (!review.trim()) {
+            core.setFailed('ERROR: review_markdown is empty');
+            return;
+          }
+          core.info(`review_markdown length: ${review.length}`); 
+
+    - name: Save Claude debug JSON path
+      id: debug-path
+      shell: bash
+      run: |
+        echo "path=${{ steps.claude-review.outputs.execution_file }}" >> "$GITHUB_OUTPUT"
+    
+    - name: Upload Claude execution output
+      uses: actions/upload-artifact@v2
+      with:
+        name: claude-execution-output
+        path: ${{ steps.claude-review.outputs.execution_file }}
+        if-no-files-found: warn

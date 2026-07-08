@@ -1,0 +1,55 @@
+name: from-base64
+description: From base64 encoded file to migrate.env
+inputs:
+  env-config-base64:
+    description: The contents of a base64 file
+    required: true
+  migration-tool-log-level:
+    description: The log level for the migraiton tool
+    required: false
+    default: --verbose
+outputs:
+  env-file:
+    description: The full path where the migrate.env file is created
+    value: ${{ steps.envfile.outputs.migration-env-file }}
+runs:
+  using: composite
+  steps:
+    - name: Decode the provided config and generate the file
+      shell: bash
+      id: envfile
+      run: |
+        echo "${{ inputs.env-config-base64 }}" | base64 -d > migrate.env
+        echo "migration-env-file=migrate.env" >> $GITHUB_OUTPUT
+
+    - name: Write Migration Summary
+      shell: bash
+      id: workflow_summary
+      run: |
+        # Load env values into variables
+        set -a
+        source migrate.env
+        set +a
+
+        {
+          echo "# 📥 Migration Source - Current Server"
+          echo "* GitHub Repo: ${{ github.server_url }}/${GH_SOURCE_ORG}/${GH_SOURCE_REPO}"
+          echo "* Token User: _not displayed_"
+          echo "* Permissions: _not displayed_"
+          echo
+          echo "# 📤 Migration Destination - GitHub.com"
+          echo "* GitHub Repo: https://github.com/${GH_TARGET_ORG}/${GH_TARGET_REPO}"
+          echo "* Token User: _not displayed_"
+          echo "* Permissions: _not displayed_"
+          echo "* Visibility: ${GH_TARGET_VISIBILITY}"
+          echo
+          echo "# :wrench: Migration Settings"
+          echo "* **Log Level**: ${LOG_LEVEL}"
+          echo
+          echo "# :whale: Migration Summary"
+          echo "* **Migration Env**: migrate.env"
+        } >> $GITHUB_STEP_SUMMARY
+
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        cat migrate.env
+        echo '```' >> $GITHUB_STEP_SUMMARY

@@ -5,7 +5,8 @@
 # https://www.freecodecamp.org/news/a-lightweight-tool-agnostic-ci-cd-flow-with-github-actions/
 # Base Workflow: https://<git-host>/Viasat/devsecops-client-runtime-blackduck/blob/master/.github/workflows/devsecops-python.yaml
 
-name: docker-image-devsecops-check
+# Commenting out the name as this is a reusable workflow
+# name: docker-image-devsecops-check
 
 on:
   # Manual workflow execution
@@ -37,7 +38,7 @@ on:
         required: false
         type: string
         # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
-        default: devsecops
+        default: vionix
 
       vionix-devsecops-prisma-domain:
         description: "SecEng Prisma Cloud hostname to send the scans of the docker image to"
@@ -110,67 +111,21 @@ jobs:
 
     steps:
       - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
       - name: Dump GitHub Env
         run: env
 
-      # Write directly to GITHUB_ENV so that all steps have access to the same values
-      # https://docs.github.com/en/actions/learn-github-actions/environment-variables#passing-values-between-steps-and-jobs-in-a-workflow
-      - name: Set default envs from for tags and names
-        run: |
-          export DEFAULT_DOCKER_IMAGE_VERSION=${{ github.event.pull_request.head.sha }}
-          echo "DEFAULT_DOCKER_IMAGE_VERSION=${DEFAULT_DOCKER_IMAGE_VERSION}" >> $GITHUB_ENV
-
-          # The repo name only without refs
-          # https://stackoverflow.com/questions/13570327/how-to-delete-a-substring-using-shell-script/46104342#46104342
-          BRANCH_TAG=${GITHUB_HEAD_REF}
-          echo "BRANCH_TAG=${BRANCH_TAG}" >> $GITHUB_ENV
-          # Remove the / from topic branches for versions, etc:
-          BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG} | sed -e 's/\//-/g')
-          BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG_FOR_VERSION} | sed -e 's/#/-/g')
-          echo "BRANCH_TAG_FOR_VERSION=${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-
-          # The branch and sha together makes it easier to find
-          GIT_SHORT_SHA=${DEFAULT_DOCKER_IMAGE_VERSION:0:7}
-          echo "GIT_SHORT_SHA=${GIT_SHORT_SHA}" >> $GITHUB_ENV
-          echo "BRANCH_SHA_TAG=${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-          echo "NEXT_PUBLIC_APP_VERSION=${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-
-          # For twistcli
-          echo "BUILD_JOB_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> $GITHUB_ENV
-          # https://stackoverflow.com/questions/60942067/get-current-date-and-time-in-github-workflows/60942437#60942437
-          BUILD_DATE_TIME=$(date +'%Y-%m-%d %H:%m:%S %Z')
-          echo "BUILD_DATE_TIME=${BUILD_DATE_TIME}" >> $GITHUB_ENV
-          JOB_TIMESTAMP=$(date +%s)
-          echo "JOB_TIMESTAMP=${JOB_TIMESTAMP}" >> $GITHUB_ENV
-          # https://git-scm.com/docs/git-show
-          COMMITTER_NAME=$(git --no-pager show -s --format="%an")
-          echo "COMMITTER_NAME=${COMMITTER_NAME}" >> $GITHUB_ENV
-          COMMITTER_EMAIL=$(git --no-pager show -s --format="%ae")
-          echo "COMMITTER_EMAIL=${COMMITTER_EMAIL}" >> $GITHUB_ENV
-          env
-
       - name: Setting values
         id: set_base_values
-        run: |
-          # The below outputs a JSON array of check tasks for each subproject
-          #  variable https://www.cynkra.com/blog/2020-12-23-dynamic-gha/
-          # https://github.community/t/sharing-a-variable-between-jobs/16967/14
-          echo "githubActionJobUrl=$BUILD_JOB_URL" >> $GITHUB_OUTPUT
-          echo "githubActionRunId=$GITHUB_RUN_ID" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageVersion=$DEFAULT_DOCKER_IMAGE_VERSION" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageBranchTag=$BRANCH_TAG" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageBranchShaTag=$BRANCH_SHA_TAG" >> $GITHUB_OUTPUT
-          echo "gitShortSha=$GIT_SHORT_SHA" >> $GITHUB_OUTPUT
-          echo "buildDateTime=$BUILD_DATE_TIME" >> $GITHUB_OUTPUT
-          echo "jobStartTimestamp=$JOB_TIMESTAMP" >> $GITHUB_OUTPUT
-          echo "committerName=$COMMITTER_NAME" >> $GITHUB_OUTPUT
-          echo "committerEmail=$COMMITTER_EMAIL" >> $GITHUB_OUTPUT
-          echo "githubOrg=$GITHUB_REPOSITORY_OWNER" >> $GITHUB_OUTPUT
-          echo "gitopsDeployVersion=$NEXT_PUBLIC_APP_VERSION" >> $GITHUB_OUTPUT
+        uses: Viasat/vionix/actions/platform/core/set-base-values@main
+        with:
+          docker-context-path: ${{ inputs.docker-compose-context }}
+          docker-image-version-override: ${{ github.event.pull_request.head.sha || github.sha }}
+          git-sha-override: ${{ github.event.pull_request.head.sha || github.sha }}
+          branch-tag-override: ${{ github.head_ref || github.ref_name }}
 
       - name: Generate tokens for building the image
       # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
@@ -181,56 +136,13 @@ jobs:
           echo "SECENG_DEVSECOPS_CLIENT_TWISTLOCK_TOKEN=${TOKEN}" >> $GITHUB_ENV
           echo "SECENG_DEVSECOPS_CLIENT_TWISTLOCK_TOKEN_TYPE=Basic" >> $GITHUB_ENV
 
-      - name: Find out the image repo name and version
-        working-directory: ${{ inputs.docker-compose-context }}
-        run: |
-          env
-          # Find out the name of the docker image declared in the docker-compose image section of the default service
-          if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
-          else
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
-          fi
-          ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
-          DEFAULT_DOCKER_IMAGE_REPO=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $1 }')
-
-          echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
-          echo "ORIGINAL_DOCKER_IMAGE_TAG=${ORIGINAL_DOCKER_IMAGE_TAG}" >> $GITHUB_ENV
-
-          # The registry is the first part of the registry/repo/folder
-          DEFAULT_DOCKER_REGISTRY=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F "/" '{print $1}')
-          echo "DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}" >> $GITHUB_ENV
-          # Just break down the paths for links in artifactory
-          REGISTRY="${DEFAULT_DOCKER_REGISTRY}/"
-          GITHUB_REPOSITORY_PATHS=${DEFAULT_DOCKER_IMAGE_REPO/$REGISTRY/}
-          GITHUB_REPOSITORY_PATHS=$(echo ${GITHUB_REPOSITORY_PATHS} | sed -e "s/-/\//g")
-          GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS/$ORIGINAL_DOCKER_IMAGE_TAG}
-          echo "GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS}" >> $GITHUB_ENV
-
-          # Extract the first token, repository path, and image tag from the image string
-          ARTIFACTORY_REPO_TOKEN="$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | cut -d '.' -f1)"
-          ARTIFACTORY_REPO_PATH="$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F: '{print substr($1, index($1,"/")+1)}')"
-
-          # Construct the new artifactory URL
-          ARTIFACTORY_URL="https://<artifactory-host>/ui/repos/tree/General/${ARTIFACTORY_REPO_TOKEN}/${ARTIFACTORY_REPO_PATH}/${NEXT_PUBLIC_APP_VERSION}"
-          echo "ARTIFACTORY_URL=$ARTIFACTORY_URL" >> $GITHUB_ENV
-
       - id: set_docker_image_settings
-        # The below outputs a JSON array of check tasks for each subproject
-        #  variable https://www.cynkra.com/blog/2020-12-23-dynamic-gha/
-        # https://github.community/t/sharing-a-variable-between-jobs/16967/14
-        run: |
-          env
-          if [ -z "${{ inputs.docker-compose-service }}" ] || [ -z "${DEFAULT_DOCKER_IMAGE_REPO}" ] || [ -z "${DEFAULT_DOCKER_REGISTRY}" ]; then
-            echo "ERROR: Couldn't define either ${{ inputs.docker-compose-service }}='${{ inputs.docker-compose-service }}' or DEFAULT_DOCKER_IMAGE_REPO='${DEFAULT_DOCKER_IMAGE_REPO} or DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}'. Check the logs!"
-            exit 1
-          fi
-          echo "defaultDockerImageRepo=$DEFAULT_DOCKER_IMAGE_REPO" >> $GITHUB_OUTPUT
-          echo "defaultDockerService=${{ inputs.docker-compose-service }}" >> $GITHUB_OUTPUT
-          echo "defaultDockerRegistry=$DEFAULT_DOCKER_REGISTRY" >> $GITHUB_OUTPUT
-          echo "originalDockerImageTag=$ORIGINAL_DOCKER_IMAGE_TAG" >> $GITHUB_OUTPUT
-          echo "githubRepoPaths=$GITHUB_REPOSITORY_PATHS" >> $GITHUB_OUTPUT
-          echo "dockerImageArtifactoryUrl=$ARTIFACTORY_URL" >> $GITHUB_OUTPUT
+        uses: Viasat/vionix/actions/platform/core/set-docker-image-settings@main
+        with:
+          docker-compose-context: ${{ inputs.docker-compose-context }}
+          docker-compose-file: ${{ inputs.docker-compose-file }}
+          docker-compose-service: ${{ inputs.docker-compose-service }}
+          docker-image-version: ${{ steps.set_base_values.outputs.gitopsDeployVersion }}
 
   pull:
     name: 🐳 pull
@@ -258,7 +170,7 @@ jobs:
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v3.3.0
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.3.0
         with:
           registry: ${{ needs.code.outputs.defaultDockerRegistry }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -324,7 +236,7 @@ jobs:
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v3.3.0
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.3.0
         with:
           registry: ${{ needs.code.outputs.defaultDockerRegistry }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -333,9 +245,16 @@ jobs:
       - name: Pull docker image ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
         run: docker pull ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
 
-      # Run the Twistlock action https://<git-host>/<your-org>/prisma-cloud-action
+      - name: Resolve immutable digest for pulled image
+        id: capture-image-digest
+        run: |
+          IMAGE="${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}"
+          IMAGE_DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE}")"
+          echo "imageDigest=${IMAGE_DIGEST}" >> $GITHUB_OUTPUT
+
+      # Run the Prisma Cloud scan action — see actions/docker/prisma-cloud-scan
       - name: Scan Docker Image with Prisma twistcli
-        uses: <your-org>/twistcli-action@main
+        uses: Viasat/vionix/actions/docker/prisma-cloud-scan@main
         # To be referring to for results https://docs.github.com/en/actions/creating-actions/creating-a-docker-container-action#example-using-a-public-action
         id: prisma_cloud_scan
         continue-on-error: true
@@ -349,19 +268,32 @@ jobs:
           prisma-cloud-job-url: ${{ needs.code.outputs.githubActionJobUrl }}
           docker-image-tag-to-scan: ${{ needs.code.outputs.defaultDockerImageRepo }}:${{ needs.code.outputs.defaultDockerImageBranchShaTag }}
 
+      - name: Resolve Prisma Console scan URL
+        id: prisma-scan-url
+        shell: bash
+        run: |
+          SCAN_RESULTS_URL="${{ steps.prisma_cloud_scan.outputs.scan-results-url }}"
+          if [ -z "${SCAN_RESULTS_URL}" ]; then
+            IMAGE_DIGEST="${{ steps.capture-image-digest.outputs.imageDigest }}"
+            DIGEST_SEARCH="${IMAGE_DIGEST##*@}"
+            DIGEST_SEARCH_URL="${DIGEST_SEARCH//:/%3A}"
+            SCAN_RESULTS_URL="https://${{ inputs.vionix-devsecops-prisma-domain }}/#!/monitor/vulnerabilities/images/ci?projectId=${{ inputs.vionix-devsecops-prisma-project }}&search=${DIGEST_SEARCH_URL}"
+          fi
+
+          echo "scanResultsUrl=${SCAN_RESULTS_URL}" >> $GITHUB_OUTPUT
+
       # https://stackoverflow.com/questions/59175332/using-output-from-a-previous-job-in-a-new-one-in-a-github-action/61236803#61236803
       - name: Set outputs for Scan results
         id: scan-results-collection
         run: |
           echo 'scan-outputs=${{ toJSON(steps.prisma_cloud_scan.outputs) }}'
-          echo "Scan results URL: ${{ steps.prisma_cloud_scan.outputs.scan-results-url }}"
+          echo "Scan results URL: ${{ steps.prisma-scan-url.outputs.scanResultsUrl }}"
           echo "Passed Compliance? ${{ steps.prisma_cloud_scan.outputs.passed-compliance-scan }}"
           echo "Passed Vulnerabilities? ${{ steps.prisma_cloud_scan.outputs.passed-vulnerability-scan }}"
           echo "Error Message? ${{ steps.prisma_cloud_scan.outputs.scan-error-message }}"
           echo "Error Status Code? ${{ steps.prisma_cloud_scan.outputs.scan-error-status-code }}"
           echo "Report file: ${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}"
-
-          echo "scanResultsUrl=${{ steps.prisma_cloud_scan.outputs.scan-results-url }}" >> $GITHUB_OUTPUT
+          echo "scanResultsUrl=${{ steps.prisma-scan-url.outputs.scanResultsUrl }}" >> $GITHUB_OUTPUT
           echo "scanResultsId=${{ steps.prisma_cloud_scan.outputs.scan-results-id }}" >> $GITHUB_OUTPUT
           echo "scanResultsFilename=${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}" >> $GITHUB_OUTPUT
           echo "passedComplianceScan=${{ steps.prisma_cloud_scan.outputs.passed-compliance-scan }}" >> $GITHUB_OUTPUT
@@ -384,7 +316,7 @@ jobs:
           prisma-cloud-domain: https://${{ inputs.vionix-devsecops-prisma-domain }}
           prisma-cloud-project: ${{ inputs.vionix-devsecops-prisma-project }}
           prisma-cloud-report-file-path: ${{ steps.prisma_cloud_scan.outputs.scan-results-filename }}
-          prisma-cloud-scan-results-url: ${{ steps.prisma_cloud_scan.outputs.scan-results-url }}
+          prisma-cloud-scan-results-url: ${{ steps.prisma-scan-url.outputs.scanResultsUrl }}
           prisma-cloud-scan-exit-status-code: ${{ steps.prisma_cloud_scan.outputs.scan-error-status-code }}
           prisma-cloud-scan-errors: ${{ steps.prisma_cloud_scan.outputs.scan-error-message }}
 
@@ -421,7 +353,7 @@ jobs:
           echo "* add-comment-to-current-pr: true" >> $GITHUB_STEP_SUMMARY
 
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v3.3.0
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.3.0
         with:
           registry: ${{ needs.code.outputs.defaultDockerRegistry }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}

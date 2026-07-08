@@ -15,9 +15,16 @@ on:
         description: The token to use for testing
         required: false
         type: string
+      github-actions-runner:
+        description: "Docker-in-docker (dind) runner to use base label"
+        required: false
+        type: string
+        # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
+        default: vionix
+
 jobs:
   diagram:
-    runs-on: vionix
+    runs-on: ${{ inputs.github-actions-runner }}
     name: 🔎 diagram
     steps:
       - name: Use one secret or the other

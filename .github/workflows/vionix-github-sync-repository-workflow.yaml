@@ -109,7 +109,7 @@ jobs:
             }
 
       - name: Sync the repository ${{ inputs.local-repository }} from upstream ${{ inputs.remote-repository }}
-        uses: <your-org>/github-mirror-repo-sync-action@develop
+        uses: Viasat/vionix/actions/github/tools/ghes-mirror-repo-sync@main
         id: repo-sync
         with:
           target_repo: ${{ inputs.local-repository }}
@@ -124,41 +124,62 @@ jobs:
           github-token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
 
       - name: Store the metadata as files to be available to Matrix implementation output at ${{ inputs.metadata-output-dir }}
-        run: |
-          mkdir ${{ inputs.metadata-output-dir }} || true
-
-          echo "# 🧩 Current Github action diagram " >> $GITHUB_STEP_SUMMARY
-          echo "* Diagram of the inputs and outputs" >> $GITHUB_STEP_SUMMARY
-          echo '${{ steps.action-diagram.outputs.mermaid }}' >> $GITHUB_STEP_SUMMARY
-          echo '${{ steps.action-diagram.outputs.mermaid }}' > ${{ inputs.metadata-output-dir }}/mermaid-diagram.md
-          echo "* Synced diagram"
-          cat ${{ inputs.metadata-output-dir }}/mermaid-diagram.md
-          echo "Saved at ${{ inputs.metadata-output-dir }}/mermaid-diagram.md"
-
-          echo "# 🌿 Github Branches Updated" >> $GITHUB_STEP_SUMMARY
-          echo '```json' >> $GITHUB_STEP_SUMMARY
-          echo '${{ steps.repo-sync.outputs.synced-branches-json }}' | jq >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "The synced branches are as follows: '${{ steps.repo-sync.outputs.synced-branches-json }}'"
-          echo '${{ steps.repo-sync.outputs.synced-branches-json }}' > ${{ inputs.metadata-output-dir }}/synced-branches.json
-          echo "* Synced branches"
-          cat ${{ inputs.metadata-output-dir }}/synced-branches.json
-          echo "Saved at ${{ inputs.metadata-output-dir }}/synced-branches.json"
-
-          echo "# 🔖 Github Tags Updated" >> $GITHUB_STEP_SUMMARY
-          echo '```json' >> $GITHUB_STEP_SUMMARY
-          echo '${{ steps.repo-sync.outputs.synced-tags-json }}' | jq >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "The synced tags are as follows: '${{ steps.repo-sync.outputs.synced-tags-json }}'"
-          echo '${{ steps.repo-sync.outputs.synced-tags-json }}' > ${{ inputs.metadata-output-dir }}/synced-tags.json
-          echo "* Synced tags"
-          cat ${{ inputs.metadata-output-dir }}/synced-tags.json
-          echo "Saved at ${{ inputs.metadata-output-dir }}/synced-tags.json"
-          REPO_NAME=${{ inputs.local-repository }}
-          REPO_NAME=${REPO_NAME//\//_}
-
-          echo "::notice title=Uploaded sync::The metadata for this sync is named ${REPO_NAME}"
-          echo "REPO_NAME=${REPO_NAME}" >> $GITHUB_ENV
+        uses: actions/github-script@v8
+        env:
+          METADATA_OUTPUT_DIR: ${{ inputs.metadata-output-dir }}
+          MERMAID: ${{ steps.action-diagram.outputs.mermaid }}
+          SYNCED_BRANCHES_JSON: ${{ steps.repo-sync.outputs.synced-branches-json }}
+          SYNCED_TAGS_JSON: ${{ steps.repo-sync.outputs.synced-tags-json }}
+          LOCAL_REPOSITORY: ${{ inputs.local-repository }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+      
+            const outDir = process.env.METADATA_OUTPUT_DIR;
+            fs.mkdirSync(outDir, { recursive: true });
+      
+            const mermaid = process.env.MERMAID || '';
+            const branchesRaw = process.env.SYNCED_BRANCHES_JSON || '';
+            const tagsRaw = process.env.SYNCED_TAGS_JSON || '';
+      
+            function safeParseJson(raw, label) {
+              try {
+                return JSON.parse(raw);
+              } catch (e) {
+                core.warning(`Failed to parse ${label} as JSON; writing raw string. Error: ${e.message}`);
+                return null;
+              }
+            }
+      
+            // Write mermaid file
+            fs.writeFileSync(path.join(outDir, 'mermaid-diagram.md'), mermaid, 'utf8');
+      
+            // Write branches/tags files (pretty if valid JSON; raw otherwise)
+            const branchesObj = safeParseJson(branchesRaw, 'synced-branches-json');
+            const tagsObj = safeParseJson(tagsRaw, 'synced-tags-json');
+      
+            const branchesToWrite = branchesObj ? JSON.stringify(branchesObj, null, 2) + '\n' : branchesRaw + '\n';
+            const tagsToWrite = tagsObj ? JSON.stringify(tagsObj, null, 2) + '\n' : tagsRaw + '\n';
+      
+            fs.writeFileSync(path.join(outDir, 'synced-branches.json'), branchesToWrite, 'utf8');
+            fs.writeFileSync(path.join(outDir, 'synced-tags.json'), tagsToWrite, 'utf8');
+      
+            // Step summary
+            await core.summary
+              .addHeading('🧩 Current Github action diagram', 1)
+              .addRaw('* Diagram of the inputs and outputs\n')
+              .addCodeBlock(mermaid, 'mermaid')
+              .addHeading('🌿 Github Branches Updated', 1)
+              .addCodeBlock(branchesObj ? JSON.stringify(branchesObj, null, 2) : branchesRaw, 'json')
+              .addHeading('🔖 Github Tags Updated', 1)
+              .addCodeBlock(tagsObj ? JSON.stringify(tagsObj, null, 2) : tagsRaw, 'json')
+              .write();
+      
+            // Export REPO_NAME like your bash did
+            const repoName = (process.env.LOCAL_REPOSITORY || '').replaceAll('/', '_');
+            core.notice(`Uploaded sync: The metadata for this sync is named ${repoName}`, { title: 'Uploaded sync' });
+            core.exportVariable('REPO_NAME', repoName);
 
       - name: Store the list of synced branches and tags temporarily
         uses: actions/upload-artifact@v3.2.1-node20

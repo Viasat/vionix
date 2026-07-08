@@ -3,7 +3,8 @@
 #######
 ####### Distatches events to workflows
 #######
-name: github-event-dispatcher-workflow
+# Do not use the name in reusable workflows
+# name: github-event-dispatcher-workflow
 
 # https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#run-name
 # https://github.blog/changelog/2022-09-26-github-actions-dynamic-names-for-workflow-runs/
@@ -18,7 +19,7 @@ on:
         description: "Docker-in-docker (dind) runner to use base label"
         required: false
         type: string
-        default: devsecops
+        default: vionix
 
       github-org-repo:
           description: "The Github Org/Repo that needs to receive the dispatch event"
@@ -92,7 +93,7 @@ jobs:
           echo '${{ steps.converted.outputs.eventPayload }}' | jq
 
       - name: Dispatch event for the provided input
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           github-token: ${{ secrets.GITOPS_GITHUB_DEPLOY_PAT }}
           script: |

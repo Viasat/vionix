@@ -68,13 +68,153 @@ runs:
           const version = '${{ inputs.version }}';
           const dependencyId = `${ecosystem}:${name}:${version}`;
 
+          function extractUrls(text) {
+            if (!text) return [];
+            const urlRegex = /(https?:\/\/\S+)/gi;
+            const matches = text.match(urlRegex);
+            return matches || [];
+          }
+
+          function buildScorecardUrl(sourceRepo) {
+            if (!sourceRepo) return "https://scorecard.dev/viewer";
+            if (sourceRepo.indexOf("github.com/") >= 0) {
+              return `https://scorecard.dev/viewer/?uri=${sourceRepo.replace(/^https?:\/\//, "")}`;
+            }
+            return "https://scorecard.dev/viewer";
+          }
+
           // https://docs.deps.dev/api/v3/#getpackage only GO, RUBYGEMS, NPM, CARGO, MAVEN, PYPI, NUGET
           if (ecosystem == "pip") {
             ecosystem = "pypi";
           }
 
+          if (ecosystem == "docker") {
+            let imageName = name;
+            if (imageName.indexOf("/") < 0) {
+              imageName = `library/${imageName}`;
+            }
+
+            const [namespace, repo] = imageName.split("/", 2);
+            const repoApiUrl = `https://hub.docker.com/v2/repositories/${namespace}/${repo}`;
+            const tagApiUrl = `https://hub.docker.com/v2/repositories/${namespace}/${repo}/tags/${encodeURIComponent(version)}`;
+
+            core.info(`Fetching metadata for dependency ${dependencyId} at ${tagApiUrl}`);
+
+            const repoResp = await fetch(repoApiUrl);
+            if (!repoResp.ok) throw new Error(`Docker Hub repository API error: ${repoResp.status} ${repoResp.statusText}`);
+            const repoMetadata = await repoResp.json();
+
+            const tagResp = await fetch(tagApiUrl);
+            if (!tagResp.ok) throw new Error(`Docker Hub tag API error: ${tagResp.status} ${tagResp.statusText}`);
+            const tagMetadata = await tagResp.json();
+
+            const licenses = [];
+            const links = [];
+            const attestations = [];
+            const registries = ["docker.io"];
+
+            links.push({ label: "PACKAGE", url: `https://hub.docker.com/r/${namespace}/${repo}` });
+            links.push({ label: "VERSION", url: `https://hub.docker.com/r/${namespace}/${repo}/tags` });
+            links.push({ label: "IMAGE", url: `https://hub.docker.com/r/${namespace}/${repo}` });
+            links.push({ label: "REGISTRY", url: `https://registry.hub.docker.com/r/${namespace}/${repo}` });
+
+            let sourceRepo = repoMetadata.source_url || "";
+            if (!sourceRepo) {
+              const possibleUrls = [
+                ...extractUrls(repoMetadata.full_description || ""),
+                ...extractUrls(repoMetadata.description || "")
+              ];
+              const githubUrl = possibleUrls.find(u => u.indexOf("github.com/") >= 0);
+              if (githubUrl) {
+                sourceRepo = githubUrl.replace(/\.git$/, "").replace(/\/$/, "");
+              }
+            }
+            if (sourceRepo) {
+              links.push({ label: "SOURCE_REPO", url: sourceRepo });
+            }
+
+            const publishedAt = tagMetadata.last_updated || repoMetadata.last_updated || "";
+            const openSsfUrl = buildScorecardUrl(sourceRepo);
+
+            const metadata = {
+              repository: repoMetadata,
+              tag: tagMetadata,
+              normalized: {
+                namespace,
+                repository: repo,
+                image: `${namespace}/${repo}`,
+                tag: version
+              }
+            };
+
+            let referencesTable = `| Label | Link |\n| --- | --- |\n`;
+            for (const link of links) {
+              referencesTable += `| ${link.label} | ${link.url} |\n`;
+            }
+
+            let attestationTable = `| Type | URL | Verified | Commit |\n| --- | --- | --- | --- |\n`;
+            for (const att of attestations) {
+              attestationTable += `| ${att.type} | ${att.url} | ${att.verified ? '✅' : '❌'} | ${att.commit || ''} |\n`;
+            }
+
+            // Comment body
+            let body = `# Dependency ${name}:${version} in ${ecosystem}\n\n`;
+            body += `> * Metadata: [${tagApiUrl}](${tagApiUrl})\n`;
+            body += sourceRepo ? `> :octocat: Dependency: [${sourceRepo}](${sourceRepo})\n` : '';
+            body += publishedAt ? `> 📅 Published on ${publishedAt}\n` : '';
+            body += openSsfUrl ? `> 📈 OpenSSF Scorecard: ${openSsfUrl}` : '';
+            body += `\n`;
+
+            body += `## 🪪 Licenses\n\n`;
+            if (licenses.length > 0) {
+              for (const license of licenses) {
+                body += `* ${license}\n`;
+              }
+            } else {
+              body += `* No license metadata available\n`;
+            }
+            body += `\n`;
+
+            body += `## 🔗 References\n\n`;
+            body += referencesTable + '\n';
+
+            body += `## ✍️ Build Attestation\n\n`;
+            if (attestations.length > 0) {
+              body += attestationTable + '\n';
+            } else {
+              body += `No build attestation metadata available.\n\n`;
+            }
+
+            body += `## ༄ Registries\n\n`;
+            for (const reg of registries) {
+              body += `* ${reg}\n`;
+            }
+
+            // Add the body to the workflow summary
+            core.summary.addRaw(body).write();
+
+            // Create PR comment if in PR context
+            await github.rest.issues.createComment({
+              owner: '${{ inputs.githubOrg }}',
+              repo: '${{ inputs.githubRepo }}',
+              issue_number: '${{ inputs.issueNumber }}',
+              body
+            });
+
+            // Set outputs
+            core.setOutput('dependency-id', dependencyId);
+            core.setOutput('metadata', JSON.stringify(metadata));
+            core.setOutput('source-repo', sourceRepo);
+            core.setOutput('licenses', JSON.stringify(licenses));
+            core.setOutput('links', JSON.stringify(links));
+            core.setOutput('attestations', JSON.stringify(attestations));
+            core.setOutput('registries', JSON.stringify(registries));
+            core.setOutput('openssf-scorecard-url', openSsfUrl);
+            return;
+          }
+
           if (ecosystem == "github_actions") {
-            const githubUrl = `https://github.com/${name}`;
+            let githubUrl = `https://github.com/${name}`;
 
             if ("${{ github.server_url }}".indexOf("github.com") >= 0) {
               const checkSaaS = await fetch(`https://github.com/${name}`);
@@ -91,18 +231,13 @@ runs:
                     },
                 });
                 if (!checkEnterprise.ok) {
-                  const errorData = await response.json();
-                  throw new Error(`GitHub API error: ${response.status} - ${errorData.message}`);
+                  const errorData = await checkEnterprise.json();
+                  throw new Error(`GitHub API error: ${checkEnterprise.status} - ${errorData.message}`);
                 }
-                const data = await response.json();
-                function extractUrls(text) {
-                  const urlRegex = /(https?:\/\/\S+)/gi; 
-                  const matches = text.match(urlRegex);
-                  return matches || [];
-                }
+                const data = await checkEnterprise.json();
                 const upstreamActionUrls = extractUrls(data.description);
                 console.log(`The current values: ${upstreamActionUrls}`);
-                if (upstreamActionUrls.length() > 0 && upstreamActionUrls[0].indexOf("github.com")) {
+                if (upstreamActionUrls.length > 0 && upstreamActionUrls[0].indexOf("github.com") >= 0) {
                   githubUrl = upstreamActionUrls[0];
                   console.log(`Using the captured upstream actions URL: ${githubUrl}`);
                 }
@@ -139,7 +274,7 @@ runs:
           const sourceRepo = links.find(l => l.label === 'SOURCE_REPO')?.url || '';
           const publishedAt = metadata.publishedAt || '';
 
-          let openSsfUrl = sourceRepo ? `https://scorecard.dev/viewer/?uri=${sourceRepo.replace("https://", "")}` : "https://scorecard.dev/viewer";
+          let openSsfUrl = buildScorecardUrl(sourceRepo);
 
           let referencesTable = `| Label | Link |\n| --- | --- |\n`;
           for (const link of links) {

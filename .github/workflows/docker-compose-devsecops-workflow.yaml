@@ -1,10 +1,10 @@
 ####
 #### Author: Marcello DeSales (@mdesales)
 ####
-# Builds and Pushes a Docker Image to Viasat's Artifactory Docker Registry
+# Builds and Pushes a Docker Image to Viasat's Artifactory Docker Registry 
 # https://www.freecodecamp.org/news/a-lightweight-tool-agnostic-ci-cd-flow-with-github-actions/
 # Base Workflow: https://<git-host>/Viasat/devsecops-client-runtime-blackduck/blob/master/.github/workflows/devsecops-python.yaml
-name: docker-image-devsecops-cicd
+#name: docker-image-devsecops-cicd
 
 # Avoid multiple CI jobs to execute for multiple commits in a given branch
 # section #6: Saving Computation Time by Stopping Obsolete Workflows
@@ -24,7 +24,7 @@ on:
         required: false
         type: string
         # Base image for the label is at https://<git-host>/Viasat/vionix-runtime-github_actions_runner
-        default: devsecops
+        default: vionix
 
       docker-compose-file:
         description: "Docker Compose File to use"
@@ -215,6 +215,10 @@ jobs:
       prStatus: ${{ steps.pr-status.outputs.HAS_PR }}
 
     steps:
+      - uses: step-security/harden-runner@8ca2b8b2ece13480cda6dacd3511b49857a23c09 # v2.5.1
+        with:
+          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
       - name: Envs
         run: env
 
@@ -236,8 +240,8 @@ jobs:
             echo "HAS_PR=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Fetch all history and have .git locally for inspection
-        uses: actions/checkout@v4.2.2
+      - name: Fetch all history and have .git locally for inspection 
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
@@ -249,66 +253,6 @@ jobs:
           echo "* 🛡️ check: hadolint dockerfile" >> $GITHUB_STEP_SUMMARY
           echo "* 📦 build: docker buildx bake -f ${{ inputs.docker-compose-file }} ${{ inputs.docker-compose-service }}" >> $GITHUB_STEP_SUMMARY
 
-      # Write directly to GITHUB_ENV so that all steps have access to the same values
-      # https://docs.github.com/en/actions/learn-github-actions/environment-variables#passing-values-between-steps-and-jobs-in-a-workflow
-      - name: Set default commit sha for TAG push
-        if: github.ref_type == 'tag'
-        run: |
-          echo "Retrieving the last commit before the merge, which is the top of the develop branch"
-          git --no-pager log --format="%h %B" --oneline -n 5
-          BEFORE_MERGE_SHA=$(git --no-pager rev-list HEAD^1..HEAD --max-parents=1 --max-count=1)
-          echo "DEFAULT_DOCKER_IMAGE_VERSION=${BEFORE_MERGE_SHA}" >> $GITHUB_ENV
-
-      # Write directly to GITHUB_ENV so that all steps have access to the same values
-      # https://docs.github.com/en/actions/learn-github-actions/environment-variables#passing-values-between-steps-and-jobs-in-a-workflow
-      - name: Set default SHA from for tags
-        if: github.ref_type != 'tag'
-        run: |
-          echo "DEFAULT_DOCKER_IMAGE_VERSION=${GITHUB_SHA}" >> $GITHUB_ENV
-
-      # Write directly to GITHUB_ENV so that all steps have access to the same values
-      # https://docs.github.com/en/actions/learn-github-actions/environment-variables#passing-values-between-steps-and-jobs-in-a-workflow
-      - name: Set default envs for for versioning
-        run: |
-          # The repo name only without refs
-          # https://stackoverflow.com/questions/13570327/how-to-delete-a-substring-using-shell-script/46104342#46104342
-          REMOVE="refs/heads/"
-          BRANCH_TAG=${GITHUB_REF/$REMOVE/}
-
-          REMOVE="refs/tags/"
-          BRANCH_TAG=${BRANCH_TAG/$REMOVE/}
-
-          echo "BRANCH_TAG=${BRANCH_TAG}" >> $GITHUB_ENV
-          # Remove the / from topic branches for versions, etc:
-          BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG} | sed -e 's/\//-/g')
-          BRANCH_TAG_FOR_VERSION=$(echo ${BRANCH_TAG_FOR_VERSION} | sed -e 's/#/-/g')
-          echo "BRANCH_TAG_FOR_VERSION=${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-          # The branch and sha together makes it easier to find
-          GIT_SHORT_SHA=${GITHUB_SHA:0:7}
-          echo "GIT_SHORT_SHA=${GIT_SHORT_SHA}" >> $GITHUB_ENV
-          echo "BRANCH_SHA_TAG=${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-          echo "NEXT_PUBLIC_APP_VERSION=${GIT_SHORT_SHA}-${BRANCH_TAG_FOR_VERSION}" >> $GITHUB_ENV
-          # For twistcli
-          echo "BUILD_JOB_NAME=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> $GITHUB_ENV
-          echo "BUILD_JOB_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> $GITHUB_ENV
-          # https://stackoverflow.com/questions/60942067/get-current-date-and-time-in-github-workflows/60942437#60942437
-          BUILD_DATE_TIME=$(date +'%Y-%m-%d %H:%m:%S %Z')
-          echo "BUILD_DATE_TIME=${BUILD_DATE_TIME}" >> $GITHUB_ENV
-          JOB_TIMESTAMP=$(date +%s)
-          echo "JOB_TIMESTAMP=${JOB_TIMESTAMP}" >> $GITHUB_ENV
-          # https://git-scm.com/docs/git-show
-          COMMITTER_NAME=$(git --no-pager show -s --format="%an")
-          echo "COMMITTER_NAME=${COMMITTER_NAME}" >> $GITHUB_ENV
-          COMMITTER_EMAIL=$(git --no-pager show -s --format="%ae")
-          echo "COMMITTER_EMAIL=${COMMITTER_EMAIL}" >> $GITHUB_ENV
-
-          env
-
-      # Override the version with the tag name since it's available on github.ref_name
-      - name: Set version as Tag=${{ github.ref_name }} as it is a production release
-        if: github.ref_type == 'tag'
-        run: |
-          echo "NEXT_PUBLIC_APP_VERSION=${{ github.ref_name }}" >> $GITHUB_ENV
 
       - name: Verify if the deployment is an action
         id: action-deploy
@@ -412,33 +356,11 @@ jobs:
 
       - name: Setting values
         id: set_base_values
-        run: |
-          echo "githubActionJobName=$BUILD_JOB_NAME" >> $GITHUB_OUTPUT
-          echo "githubActionJobUrl=$BUILD_JOB_URL" >> $GITHUB_OUTPUT
-          echo "githubActionRunId=$GITHUB_RUN_ID" >> $GITHUB_OUTPUT
-          echo "dockerContextPath=${{ inputs.docker-compose-context }}" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageVersion=$DEFAULT_DOCKER_IMAGE_VERSION" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageBranchTag=$BRANCH_TAG" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageBranchTagForVersion=$BRANCH_TAG_FOR_VERSION" >> $GITHUB_OUTPUT
-          echo "defaultDockerImageBranchShaTag=$BRANCH_SHA_TAG" >> $GITHUB_OUTPUT
-          echo "gitShortSha=$GIT_SHORT_SHA" >> $GITHUB_OUTPUT
-          echo "buildDateTime=$BUILD_DATE_TIME" >> $GITHUB_OUTPUT
-          echo "jobStartTimestamp=$JOB_TIMESTAMP" >> $GITHUB_OUTPUT
-          echo "committerName=$COMMITTER_NAME" >> $GITHUB_OUTPUT
-          echo "committerEmail=$COMMITTER_EMAIL" >> $GITHUB_OUTPUT
-          echo "githubOrg=$GITHUB_REPOSITORY_OWNER" >> $GITHUB_OUTPUT
-
-          echo "gitopsDeployEnv=$GITOPS_TARGET_ENV" >> $GITHUB_OUTPUT
-          echo "gitopsDeployUrl=$GITOPS_TARGET_URL" >> $GITHUB_OUTPUT
-          echo "gitopsDeploySegment=$GITOPS_TARGET_SEGMENT" >> $GITHUB_OUTPUT
-          echo "gitopsDeployTargetRepo=$GITOPS_TARGET_REPO" >> $GITHUB_OUTPUT
-          echo "gitopsDeployTargetRepoBranch=$GITOPS_TARGET_REPO_BRANCH" >> $GITHUB_OUTPUT
-          echo "gitopsDeployTargetProvider=$GITOPS_TARGET_PROVIDER" >> $GITHUB_OUTPUT
-          echo "gitopsDeployTargetRegion=$GITOPS_TARGET_REGION" >> $GITHUB_OUTPUT
-          echo "gitopsDeployTargetType=$GITOPS_TARGET_TYPE" >> $GITHUB_OUTPUT
-          echo "gitopsDeployTargetKey=$GITOPS_TARGET_KEY" >> $GITHUB_OUTPUT
-          echo "gitopsDeployVersion=$NEXT_PUBLIC_APP_VERSION" >> $GITHUB_OUTPUT
-          echo "githubDeployFile=$ACTION_FILE" >> $GITHUB_OUTPUT
+        uses: Viasat/vionix/actions/platform/core/set-base-values@main
+        with:
+          docker-context-path: ${{ inputs.docker-compose-context }}
+          use-before-merge-sha-for-tags: "true"
+          use-tag-name-as-version: "true"
 
       # https://docs.github.com/en/actions/learn-github-actions/contexts#example-printing-context-information-to-the-log
       # https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions#multiline-markdown-content
@@ -491,7 +413,7 @@ jobs:
       # https://stackoverflow.com/questions/59175332/using-output-from-a-previous-job-in-a-new-one-in-a-github-action/70900405#70900405
       - name: Slack Notification of Starting Container DevSecOps of https://<git-host>/${{ github.repository }}@${{github.sha}}#${{steps.set_base_values.outputs.githubActionRunId}}
         id: slack # IMPORTANT: Reference this step ID value in future Slack steps.
-        uses: wearerequired/slack-messaging-action@v3.0.0
+        uses: wearerequired/slack-messaging-action@b8d341605efb42cb7ca093a88faaffee59176928 # v3.0.0
         if: ${{ steps.slack-creds.outputs.provided == 'true' && (github.ref_name == 'main' || github.ref_name == 'develop' || github.ref_type == 'tag') }}
         with:
           bot_token: ${{ secrets.SLACK_CHANNEL_AUTOMATION_TOKEN }}
@@ -543,9 +465,13 @@ jobs:
     runs-on: ${{ inputs.github-actions-runner }}
 
     steps:
+      - uses: step-security/harden-runner@8ca2b8b2ece13480cda6dacd3511b49857a23c09 # v2.5.1
+        with:
+          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Find the dockerfile
         working-directory: ${{ inputs.docker-compose-context }}
@@ -578,7 +504,7 @@ jobs:
           echo "::warning title=Json Yaml Validation::Check input 'check-fail-on-yaml-json-lint-error=true'... In case of failures: Either fix the lint errors or set the value to false. Otherwise, exclude files. Example: 'check-json-exclude-regex=.*\.test\.json$' or 'check-json-exclude-regex=.*\.test\.yaml$'."
 
       - name: Lint the provided Dockerfile
-        uses: Viasat/hadolint-action@v3.2.0
+        uses: hadolint/hadolint-action@3fc49fb50d59c6ab7917a2e4195dba633e515b29 # v3.2.0
         with:
           dockerfile: ${{ inputs.docker-compose-context }}/${{ steps.find-name.outputs.foundDockerfile }}
           no-color: false
@@ -586,7 +512,7 @@ jobs:
 
       - name: Validate JSON-YAML in the repo
         id: json-yaml-validate
-        uses: Viasat/GrantBirki-json-yaml-validate-action@v3.2.1
+        uses: GrantBirki/json-yaml-validate@e42e6ece9b97f2b220274c909a9a98e380c2c9fd # v3.2.1
         with:
           comment: "true"
           mode: ${{ steps.lint-mode.outputs.configLintMode }}
@@ -619,10 +545,14 @@ jobs:
       dockerImageArtifactoryUrl: ${{steps.set_docker_image_settings.outputs.dockerImageArtifactoryUrl}}
 
     steps:
+      - uses: step-security/harden-runner@8ca2b8b2ece13480cda6dacd3511b49857a23c09 # v2.5.1
+        with:
+          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
         if: ${{ inputs.build-checkout-submodules == 'true' }}
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           submodules: recursive
           fetch-depth: 0
@@ -630,7 +560,7 @@ jobs:
 
       - name: Fetch only the top commit
         if: ${{ inputs.build-checkout-submodules == 'false' }}
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 1
 
@@ -641,53 +571,13 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "NEXT_PUBLIC_APP_VERSION=${{needs.code.outputs.gitopsDeployVersion}}" >> $GITHUB_ENV
 
-      - name: Find out the image repo name and version
-        working-directory: ${{ inputs.docker-compose-context }}
-        run: |
-          env
-          # Find out the name of the docker image declared in the docker-compose image section of the default service
-          if [ -n "${{ inputs.docker-compose-file }}" ] && [ -f "${{ inputs.docker-compose-file }}" ]; then
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose -f ${{ inputs.docker-compose-file }} config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
-          else
-            DEFAULT_DOCKER_IMAGE_REPO=$(docker compose config | yq e . - -o json | jq -r --arg service ${{ inputs.docker-compose-service }} '.services[$service].image');
-          fi
-          ORIGINAL_DOCKER_IMAGE_TAG=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $2 }')
-          DEFAULT_DOCKER_IMAGE_REPO=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F":" '{ print $1 }')
-
-          echo "DEFAULT_DOCKER_IMAGE_REPO=${DEFAULT_DOCKER_IMAGE_REPO}" >> $GITHUB_ENV
-          echo "ORIGINAL_DOCKER_IMAGE_TAG=${ORIGINAL_DOCKER_IMAGE_TAG}" >> $GITHUB_ENV
-
-          # The registry is the first part of the registry/repo/folder
-          DEFAULT_DOCKER_REGISTRY=$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F "/" '{print $1}')
-          echo "DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}" >> $GITHUB_ENV
-          # Just break down the paths for links in artifactory
-          REGISTRY="${DEFAULT_DOCKER_REGISTRY}/"
-          GITHUB_REPOSITORY_PATHS=${DEFAULT_DOCKER_IMAGE_REPO/$REGISTRY/}
-          GITHUB_REPOSITORY_PATHS=$(echo ${GITHUB_REPOSITORY_PATHS} | sed -e "s/-/\//g")
-          GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS/$ORIGINAL_DOCKER_IMAGE_TAG}
-          echo "GITHUB_REPOSITORY_PATHS=${GITHUB_REPOSITORY_PATHS}" >> $GITHUB_ENV
-
-          # Extract the first token, repository path, and image tag from the image string
-          ARTIFACTORY_REPO_TOKEN="$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | cut -d '.' -f1)"
-          ARTIFACTORY_REPO_PATH="$(echo ${DEFAULT_DOCKER_IMAGE_REPO} | awk -F: '{print substr($1, index($1,"/")+1)}')"
-
-          # Construct the new artifactory URL
-          ARTIFACTORY_URL="https://<artifactory-host>/ui/repos/tree/General/${ARTIFACTORY_REPO_TOKEN}/${ARTIFACTORY_REPO_PATH}/${{needs.code.outputs.gitopsDeployVersion}}"
-          echo "ARTIFACTORY_URL=$ARTIFACTORY_URL" >> $GITHUB_ENV
-
       - id: set_docker_image_settings
-        run: |
-          env
-          if [ -z "${{ inputs.docker-compose-service }}" ] || [ -z "${DEFAULT_DOCKER_IMAGE_REPO}" ] || [ -z "${DEFAULT_DOCKER_REGISTRY}" ]; then
-            echo "ERROR: Couldn't define either ${{ inputs.docker-compose-service }}='${{ inputs.docker-compose-service }}' or DEFAULT_DOCKER_IMAGE_REPO='${DEFAULT_DOCKER_IMAGE_REPO} or DEFAULT_DOCKER_REGISTRY=${DEFAULT_DOCKER_REGISTRY}'. Check the logs!"
-            exit 1
-          fi
-          echo "defaultDockerImageRepo=$DEFAULT_DOCKER_IMAGE_REPO" >> $GITHUB_OUTPUT
-          echo "defaultDockerService=${{ inputs.docker-compose-service }}" >> $GITHUB_OUTPUT
-          echo "defaultDockerRegistry=$DEFAULT_DOCKER_REGISTRY" >> $GITHUB_OUTPUT
-          echo "originalDockerImageTag=$ORIGINAL_DOCKER_IMAGE_TAG" >> $GITHUB_OUTPUT
-          echo "githubRepoPaths=$GITHUB_REPOSITORY_PATHS" >> $GITHUB_OUTPUT
-          echo "dockerImageArtifactoryUrl=$ARTIFACTORY_URL" >> $GITHUB_OUTPUT
+        uses: Viasat/vionix/actions/platform/core/set-docker-image-settings@main
+        with:
+          docker-compose-context: ${{ inputs.docker-compose-context }}
+          docker-compose-file: ${{ inputs.docker-compose-file }}
+          docker-compose-service: ${{ inputs.docker-compose-service }}
+          docker-image-version: ${{ needs.code.outputs.gitopsDeployVersion }}
 
       - name: Set additional envs to docker compose build execution
         if: ${{ inputs.artifactory-deploy-workflow != '' && inputs.artifactory-deploy-repo-type != '' }}
@@ -711,7 +601,7 @@ jobs:
       # https://github.com/docker/build-push-action/issues/225#issuecomment-727639184
       - name: Download extra build envs for the execution
         if: ${{ inputs.docker-compose-build-envs != '' }}
-        uses: actions/download-artifact@v3
+        uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3.0.2
         with:
           name: ${{ inputs.docker-compose-build-envs }}
           path: ${{ inputs.docker-compose-context }}
@@ -771,7 +661,7 @@ jobs:
         # Only run the builds when building either DEV or STG
         # github.ref_type == 'branch' &&
         if: ${{ inputs.docker-build-mode == 'parallel' }}
-        uses: Viasat/docker-setup-buildx-action@v3.8.0
+        uses: docker/setup-buildx-action@6524bf65af31da8d45b59e8c27de4bd072b392f5 # v3.8.0
         with:
           endpoint: builders-context
           driver-opts: image=dockerhub.docker.<artifactory-host>/moby/buildkit:buildx-stable-1
@@ -786,7 +676,6 @@ jobs:
         if: ${{ inputs.docker-build-mode == 'parallel' }}
         working-directory: ${{ inputs.docker-compose-context }}
         run: |
-          tree
           # https://github.com/opencontainers/image-spec/blob/main/annotations.md
           LABEL_VALUE=https://<git-host>/${GITHUB_REPOSITORY}/tree/${{needs.code.outputs.defaultDockerImageBranchTag}}/${{ inputs.docker-compose-context }}
           DECLARED_DOCKERFILE=$(docker compose config --format json | jq -r --arg SERVICE_NAME "${{ inputs.docker-compose-service }}" '.services[$SERVICE_NAME].build.dockerfile')
@@ -817,7 +706,7 @@ jobs:
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
         # if: ${{ github.ref_type == 'branch' }}
-        uses: Viasat/docker-login-action@v3.3.0
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.3.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -838,7 +727,7 @@ jobs:
         # github.ref_type == 'branch' &&
         if: ${{ inputs.docker-build-mode == 'parallel' }}
         id: docker-bake
-        uses: docker/bake-action@v5.11.0
+        uses: docker/bake-action@3fc70e1131fee40a422dd8dd0ff22014ae20a1f3 # v5.11.0
         with:
           push: true
           # https://github.com/docker/bake-action/pull/76
@@ -932,9 +821,13 @@ jobs:
       security-events: write
 
     steps:
+      - uses: step-security/harden-runner@8ca2b8b2ece13480cda6dacd3511b49857a23c09 # v2.5.1
+        with:
+          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
       # Checkout always fetches the whole repo. Depending on the size, this will be super long
       - name: Fetch only the top commit
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 1
 
@@ -968,7 +861,7 @@ jobs:
 
       # https://github.com/marcellodesales/cloner/packages?package_type=Docker
       - name: Login to Artifactory Docker Registry
-        uses: Viasat/docker-login-action@v3.3.0
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.3.0
         with:
           registry: ${{ env.DEFAULT_DOCKER_REGISTRY }}
           username: ${{ secrets.ARTIFACTORY_SVC_USER }}
@@ -1050,21 +943,23 @@ jobs:
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
         # Only run the builds when building either DEV or STG
         if: ${{ inputs.docker-submit-sbom == 'true' && github.event_name == 'pull_request' && needs.build.outputs.originalDockerImageTag != '' && (github.ref_name == github.event.repository.default_branch || github.ref_name == 'develop') }}
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@v0.17.8
         with:
           image: ${{needs.build.outputs.defaultDockerImageRepo}}:${{ needs.build.outputs.originalDockerImageTag }}
           dependency-snapshot: true
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          syft-version: v1.42.3
 
       - name: Submit Interpreted docker image Tag SBOM to github dependency graph 
         # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution#overview
         # Only run the builds when building either DEV or STG
         if: ${{ inputs.docker-submit-sbom == 'true' && github.event_name == 'pull_request' && needs.build.outputs.originalDockerImageTag == '' && (github.ref_name == github.event.repository.default_branch || github.ref_name == 'develop') }}
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@v0.17.8
         with:
           image: ${{needs.build.outputs.defaultDockerImageRepo}}:${{needs.code.outputs.defaultDockerImageVersion}}
           dependency-snapshot: true
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          syft-version: v1.42.3
 
   deploy:
     name: "🏗️ deploy"
@@ -1089,9 +984,13 @@ jobs:
       url: ${{ needs.code.outputs.gitopsDeployUrl }}
 
     steps:
+      - uses: step-security/harden-runner@8ca2b8b2ece13480cda6dacd3511b49857a23c09 # v2.5.1
+        with:
+          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
       - name: Checkout deploy kustomization repository for all ENVs if the workflow is defined
         if: ${{ needs.code.outputs.gitopsDeployTargetType != 'gh-actions' && needs.code.outputs.gitopsDeployTargetType != 'gh-actions-composable' }}
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: ${{ needs.code.outputs.gitopsDeployTargetRepo }}
           ref: ${{ needs.code.outputs.gitopsDeployTargetRepoBranch }}
@@ -1101,14 +1000,14 @@ jobs:
 
       - name: Checkout github action deploy repository for all ENVs when in a branch
         if: ${{ github.ref_type == 'branch' && (needs.code.outputs.gitopsDeployTargetType == 'gh-actions' || needs.code.outputs.gitopsDeployTargetType == 'gh-actions-composable') }}
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           # Cloning with history so we can push
           fetch-depth: 0
 
       - name: Checkout github action deploy repository for all ENVs when in a TAG
         if: ${{ github.ref_type == 'tag' && (needs.code.outputs.gitopsDeployTargetType == 'gh-actions' || needs.code.outputs.gitopsDeployTargetType == 'gh-actions-composable') }}
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           # Cloning with history so we can push
           fetch-depth: 0
@@ -1117,7 +1016,6 @@ jobs:
       - name: List current files and verify actions file ${{ needs.code.outputs.githubDeployFile }}
         if: ${{ github.ref_type == 'branch' && (needs.code.outputs.gitopsDeployTargetType == 'gh-actions' || needs.code.outputs.gitopsDeployTargetType == 'gh-actions-composable') }}
         run: |
-          tree
           ls -la ${{ needs.code.outputs.githubDeployFile }}
 
       - name: Update github action with the image version
@@ -1230,7 +1128,7 @@ jobs:
           rm -f commitmessage.txt
 
       - name: Commits the code to the repo
-        uses:  stefanzweifel/git-auto-commit-action@v5.1.0
+        uses:  stefanzweifel/git-auto-commit-action@e348103e9026cc0eee72ae06630dbe30c8bf7a79 # v5.1.0
         id: auto-commit-action
         with:
           commit_user_name: ${{needs.code.outputs.committerName}}
@@ -1285,12 +1183,16 @@ jobs:
       actions: read
 
     steps:
+      - uses: step-security/harden-runner@8ca2b8b2ece13480cda6dacd3511b49857a23c09 # v2.5.1
+        with:
+          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
       # run this action to get the workflow conclusion, if any of the previous jobs failed, it will fail the whole workflow
       # You can get the conclusion via env (env.WORKFLOW_CONCLUSION)
-      - uses: technote-space/workflow-conclusion-action@v3.0.3
+      - uses: technote-space/workflow-conclusion-action@45ce8e0eb155657ab8ccf346ade734257fd196a5 # v3.0.3
 
       - name: Slack Notification of successful build of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-        uses: wearerequired/slack-messaging-action@v3.0.0
+        uses: wearerequired/slack-messaging-action@b8d341605efb42cb7ca093a88faaffee59176928 # v3.0.0
         # Populated by technote-space-workflow-conclusion-action above
         # # neutral, success, skipped, cancelled, timed_out, action_required, failure
         if: ${{ env.WORKFLOW_CONCLUSION == 'success' }}
@@ -1337,7 +1239,7 @@ jobs:
             }
 
       - name: Slack Notification build failure of https://<git-host>/${{ github.repository }}@${{ github.ref }}
-        uses: wearerequired/slack-messaging-action@v3.0.0
+        uses: wearerequired/slack-messaging-action@b8d341605efb42cb7ca093a88faaffee59176928 # v3.0.0
 
         # Populated by technote-space-workflow-conclusion-action above
         # # neutral, success, skipped, cancelled, timed_out, action_required, failure
